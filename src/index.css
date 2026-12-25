@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    color-scheme: light;
+    --accent-indigo: #4338ca;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+}
+
+/* Modern Web Guidance: native modal dialog scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(15 23 42 / 0.55);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Accessible tab active indicator via border pseudo-element (WCAG 1.4.1 non-color cue) */
+.ag-tab {
+  position: relative;
+}
+
+.ag-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--accent-indigo);
+  border-radius: 2px 2px 0 0;
+}
+
+/* Responsive data table wrapper with container query & sticky headers */
+.ag-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(560px, 72vh);
+  container-type: inline-size;
+}
+
+.ag-table-wrapper table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+
+.ag-table-wrapper thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+.ag-table-wrapper tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+  .ag-table-wrapper {
+    max-block-size: none !important;
+    overflow: visible !important;
+  }
+}
