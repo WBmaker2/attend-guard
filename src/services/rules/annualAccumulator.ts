@@ -12,9 +12,6 @@ function roundHalf(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
-/**
- * 한국 학년도(3월~익년 2월)를 판별합니다. 예: 2026-05 -> 2026학년도, 2027-02 -> 2026학년도.
- */
 export function getKoreanSchoolYear(yearMonth: string): number {
   const [yStr, mStr] = yearMonth.split('-');
   const y = Number(yStr) || 2026;
@@ -35,9 +32,6 @@ function calcEventDays(row: RawAttendanceRow, discretionaryHolidays: string[]): 
   return schoolDays.length > 0 ? roundHalf(row.unitDays) : 0;
 }
 
-/**
- * 현재 점검 월 이전의 저장된 체크포인트(동일 학년도)에서 학생별 교외체험학습 기사용 일수를 자동 합산합니다.
- */
 export function computePriorFieldTripDaysByAnonId(
   allCheckpoints: MonthlyCheckpointRecord[],
   currentYearMonth: string,
@@ -69,9 +63,6 @@ export function computePriorFieldTripDaysByAnonId(
   return result;
 }
 
-/**
- * 학년도 전체(3월~익년 2월) 저장 체크포인트 + 현재 작업 중인 월 데이터를 합쳐 연간 누적 원장을 생성합니다.
- */
 export function buildAnnualLedgerSummary(
   savedCheckpoints: MonthlyCheckpointRecord[],
   currentPolicy: SchoolAttendPolicy,
@@ -80,7 +71,6 @@ export function buildAnnualLedgerSummary(
 ): AnnualLedgerSummary {
   const schoolYear = getKoreanSchoolYear(currentPolicy.targetYearMonth);
 
-  // 현재 작업 중인 월을 최신 상태로 병합
   const byMonth = new Map<string, { policy: SchoolAttendPolicy; rawRows: RawAttendanceRow[] }>();
   for (const cp of savedCheckpoints) {
     if (isYearMonthInSchoolYear(cp.yearMonth, schoolYear)) {
@@ -96,24 +86,33 @@ export function buildAnnualLedgerSummary(
   const monthlyTrend: AnnualLedgerSummary['monthlyTrend'] = [];
   const studentMap = new Map<string, AnnualStudentLedgerRow>();
 
-  // 현재 학급 명단 사전 등록
+  const makeEmptyRow = (
+    key: string,
+    studentNumber: string,
+    studentName: string,
+    anonId: string,
+  ): AnnualStudentLedgerRow => ({
+    studentKey: key,
+    studentNumber,
+    studentName,
+    anonId,
+    fieldTripByMonth: {},
+    totalFieldTripDays: 0,
+    remainingFieldTripDays: currentPolicy.annualFieldTripLimit,
+    totalSickAbsenceDays: 0,
+    totalUnexcusedAbsenceDays: 0,
+    totalRecognizedAbsenceDays: 0,
+    totalOtherAbsenceDays: 0,
+    totalSickTardyLeave: 0,
+    totalUnexcusedTardyLeave: 0,
+    isPerfectAttendance: true,
+    status: 'ok',
+  });
+
   for (const anonId of currentRoster.orderedAnonIds) {
     const entry = currentRoster.byAnonId[anonId];
     const key = `${entry.studentNumber}::${entry.studentName}`;
-    studentMap.set(key, {
-      studentKey: key,
-      studentNumber: entry.studentNumber,
-      studentName: entry.studentName,
-      anonId,
-      fieldTripByMonth: {},
-      totalFieldTripDays: 0,
-      remainingFieldTripDays: currentPolicy.annualFieldTripLimit,
-      totalSickAbsenceDays: 0,
-      totalUnexcusedAbsenceDays: 0,
-      totalRecognizedAbsenceDays: 0,
-      totalUnexcusedTardyLeave: 0,
-      status: 'ok',
-    });
+    studentMap.set(key, makeEmptyRow(key, entry.studentNumber, entry.studentName, anonId));
   }
 
   for (const ym of includedMonths) {
@@ -123,8 +122,6 @@ export function buildAnnualLedgerSummary(
     let monthSick = 0;
     let monthUnexcused = 0;
     let monthRec = 0;
-
-    // 단일 월 체크포인트만 있는 경우 CSV에 적힌 priorFieldTripDays도 참고용으로 반영
     const singleMonthCsvPriorSeen = new Set<string>();
 
     for (const row of bucket.rawRows) {
@@ -133,28 +130,21 @@ export function buildAnnualLedgerSummary(
       const key = `${num}::${name}`;
       if (!studentMap.has(key)) {
         const mappedAnon = currentRoster.byStudentKey[key] ?? `학생 ${num.padStart(2, '0')}`;
-        studentMap.set(key, {
-          studentKey: key,
-          studentNumber: num,
-          studentName: name,
-          anonId: mappedAnon,
-          fieldTripByMonth: {},
-          totalFieldTripDays: 0,
-          remainingFieldTripDays: currentPolicy.annualFieldTripLimit,
-          totalSickAbsenceDays: 0,
-          totalUnexcusedAbsenceDays: 0,
-          totalRecognizedAbsenceDays: 0,
-          totalUnexcusedTardyLeave: 0,
-          status: 'ok',
-        });
+        studentMap.set(key, makeEmptyRow(key, num, name, mappedAnon));
       }
       const target = studentMap.get(key)!;
       const days = calcEventDays(row, discretionary);
 
-      if (includedMonths.length === 1 && (row.priorFieldTripDays ?? 0) > 0 && !singleMonthCsvPriorSeen.has(key)) {
+      if (
+        includedMonths.length === 1 &&
+        (row.priorFieldTripDays ?? 0) > 0 &&
+        !singleMonthCsvPriorSeen.has(key)
+      ) {
         singleMonthCsvPriorSeen.add(key);
         target.fieldTripByMonth['이전 누적'] = row.priorFieldTripDays ?? 0;
-        target.totalFieldTripDays = roundHalf(target.totalFieldTripDays + (row.priorFieldTripDays ?? 0));
+        target.totalFieldTripDays = roundHalf(
+          target.totalFieldTripDays + (row.priorFieldTripDays ?? 0),
+        );
       }
 
       if (row.category === 'FIELD_TRIP') {
@@ -170,6 +160,10 @@ export function buildAnnualLedgerSummary(
       } else if (row.category === 'RECOGNIZED_ABSENCE') {
         target.totalRecognizedAbsenceDays = roundHalf(target.totalRecognizedAbsenceDays + days);
         monthRec = roundHalf(monthRec + days);
+      } else if (row.category === 'OTHER_ABSENCE') {
+        target.totalOtherAbsenceDays = roundHalf(target.totalOtherAbsenceDays + days);
+      } else if (row.category === 'SICK_TARDY_LEAVE') {
+        target.totalSickTardyLeave += 1;
       } else if (row.category === 'UNEXCUSED_TARDY_LEAVE') {
         target.totalUnexcusedTardyLeave += 1;
       }
@@ -188,9 +182,18 @@ export function buildAnnualLedgerSummary(
     const remaining = roundHalf(currentPolicy.annualFieldTripLimit - s.totalFieldTripDays);
     const status: AnnualStudentLedgerRow['status'] =
       remaining < 0 ? 'exceeded' : remaining <= 3 && s.totalFieldTripDays > 0 ? 'warning' : 'ok';
+    // 초등 학교생활기록부 기재요령: 출석인정결석(교외체험학습·법정감염병 등)은 개근을 깨지 않음
+    const isPerfectAttendance =
+      s.totalSickAbsenceDays === 0 &&
+      s.totalUnexcusedAbsenceDays === 0 &&
+      s.totalOtherAbsenceDays === 0 &&
+      s.totalSickTardyLeave === 0 &&
+      s.totalUnexcusedTardyLeave === 0;
+
     return {
       ...s,
       remainingFieldTripDays: remaining,
+      isPerfectAttendance,
       status,
     };
   });

@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   CopyCheck,
+  FileUp,
   Images,
   Lock,
   Move,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -22,7 +24,11 @@ import {
   getDefaultMaskRegions,
   readFileAsDataUrl,
 } from '../services/privacy/evidenceCanvasMasker';
-import { resolveStudentDisplayName } from '../services/privacy/classRosterAnonymizer';
+import { renderPdfFileToImageDataUrls } from '../services/privacy/pdfEvidenceRenderer';
+import {
+  inferStudentAnonIdFromFileName,
+  resolveStudentDisplayName,
+} from '../services/privacy/classRosterAnonymizer';
 
 interface EvidenceMaskingModalProps {
   open: boolean;
@@ -38,6 +44,7 @@ interface QueuedPhoto {
   fileName: string;
   sourceDataUrl: string;
   studentAnonId: string;
+  autoMatchedStudent: boolean;
   docType: EvidenceDocType;
   startDate: string;
   endDate: string;
@@ -66,6 +73,7 @@ export function EvidenceMaskingModal({
   const [activeIndex, setActiveIndex] = useState(0);
   const [interaction, setInteraction] = useState<InteractionState>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isLoadingFiles, setIsLoadingFiles] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
@@ -74,11 +82,8 @@ export function EvidenceMaskingModal({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
   }, [open]);
 
   useEffect(() => {
@@ -107,35 +112,63 @@ export function EvidenceMaskingModal({
 
   const defaultAnonId = roster.orderedAnonIds[0] ?? '학생 01';
 
+  const inferDocTypeFromFileName = (name: string): EvidenceDocType => {
+    if (name.includes('진단') || name.includes('소견') || name.includes('진료')) return 'MEDICAL_CERT';
+    if (name.includes('보고')) return 'FIELD_TRIP_REPORT';
+    if (name.includes('체험') || name.includes('신청')) return 'FIELD_TRIP_APPLY';
+    if (name.includes('인정') || name.includes('격리') || name.includes('경조')) return 'ATTENDANCE_RECOGNIZED';
+    return 'ABSENCE_NOTE';
+  };
+
   const appendFilesToQueue = async (files: FileList | File[]) => {
     setErrorMsg('');
-    const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (imageFiles.length === 0) {
-      setErrorMsg('이미지 파일(JPG, PNG, WebP)을 선택해 주세요.');
+    const validFiles = Array.from(files).filter(
+      (f) => f.type.startsWith('image/') || f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
+    );
+    if (validFiles.length === 0) {
+      setErrorMsg('이미지(JPG, PNG, WebP) 또는 PDF 증빙 서류 파일을 선택해 주세요.');
       return;
     }
 
+    setIsLoadingFiles(true);
     try {
       const created: QueuedPhoto[] = [];
-      for (const file of imageFiles) {
-        const dataUrl = await readFileAsDataUrl(file);
-        const inferredType: EvidenceDocType = file.name.includes('진단')
-          ? 'MEDICAL_CERT'
-          : file.name.includes('보고')
-            ? 'FIELD_TRIP_REPORT'
-            : file.name.includes('체험') || file.name.includes('신청')
-              ? 'FIELD_TRIP_APPLY'
-              : 'ABSENCE_NOTE';
-        created.push({
-          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          fileName: file.name,
-          sourceDataUrl: dataUrl,
-          studentAnonId: defaultAnonId,
-          docType: inferredType,
-          startDate: `${defaultYearMonth}-07`,
-          endDate: `${defaultYearMonth}-07`,
-          regions: getDefaultMaskRegions(inferredType),
-        });
+      for (const file of validFiles) {
+        const inferredType = inferDocTypeFromFileName(file.name);
+        const matchedAnon = inferStudentAnonIdFromFileName(file.name, roster);
+        const targetAnon = matchedAnon ?? defaultAnonId;
+        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+
+        if (isPdf) {
+          const pages = await renderPdfFileToImageDataUrls(file, 2);
+          for (const page of pages) {
+            const pageLabel = pages.length > 1 ? `_p${page.pageNumber}` : '';
+            created.push({
+              id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              fileName: file.name.replace(/\.pdf$/i, `${pageLabel}.jpg`),
+              sourceDataUrl: page.dataUrl,
+              studentAnonId: targetAnon,
+              autoMatchedStudent: Boolean(matchedAnon),
+              docType: inferredType,
+              startDate: `${defaultYearMonth}-07`,
+              endDate: `${defaultYearMonth}-07`,
+              regions: getDefaultMaskRegions(inferredType),
+            });
+          }
+        } else {
+          const dataUrl = await readFileAsDataUrl(file);
+          created.push({
+            id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            fileName: file.name,
+            sourceDataUrl: dataUrl,
+            studentAnonId: targetAnon,
+            autoMatchedStudent: Boolean(matchedAnon),
+            docType: inferredType,
+            startDate: `${defaultYearMonth}-07`,
+            endDate: `${defaultYearMonth}-07`,
+            regions: getDefaultMaskRegions(inferredType),
+          });
+        }
       }
       setQueue((prev) => {
         const next = [...prev, ...created];
@@ -143,7 +176,9 @@ export function EvidenceMaskingModal({
         return next;
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '파일을 불러오지 못했습니다.');
+      setErrorMsg(err instanceof Error ? err.message : '파일(이미지/PDF)을 불러오지 못했습니다.');
+    } finally {
+      setIsLoadingFiles(false);
     }
   };
 
@@ -267,7 +302,7 @@ export function EvidenceMaskingModal({
 
   const handleConfirmAll = async () => {
     if (queue.length === 0) {
-      setErrorMsg('먼저 결석계·진단서·체험학습 신청서 사진 파일을 1장 이상 선택해 주세요.');
+      setErrorMsg('먼저 결석계·진단서·체험학습 신청서(사진/PDF)를 1건 이상 선택해 주세요.');
       return;
     }
     const missingMask = queue.find((item) => item.regions.length === 0);
@@ -341,10 +376,10 @@ export function EvidenceMaskingModal({
           </span>
           <div>
             <h1 id={titleId} className="text-base font-bold text-slate-900">
-              증빙 사진 다건 로컬 가림막 스튜디오 (Zero-PII)
+              증빙 사진 · PDF 다건 로컬 가림막 스튜디오 (Zero-PII)
             </h1>
             <p className="text-xs text-slate-500">
-              결석계·신청서 사진을 여러 장 한 번에 올리고 가림막 이동·크기 조절·일괄 적용 후 1600px JPEG로 안전 압축합니다.
+              사진(JPG/PNG)과 하이클래스·병원 전자 PDF를 함께 올리고 파일명 학생 자동 매칭 · 가림막 일괄 적용을 지원합니다.
             </p>
           </div>
         </div>
@@ -359,7 +394,6 @@ export function EvidenceMaskingModal({
       </div>
 
       <div className="grid grid-cols-1 gap-5 overflow-y-auto p-5 md:grid-cols-12">
-        {/* 좌측: 다건 드래그&드롭 + 가림막 편집 캔버스 + 썸네일 스트립 */}
         <div className="space-y-3 md:col-span-7">
           {!activePhoto ? (
             <label
@@ -379,16 +413,22 @@ export function EvidenceMaskingModal({
                   : 'border-slate-300 bg-slate-50 hover:border-indigo-400 hover:bg-indigo-50/40'
               }`}
             >
-              <Upload className="h-9 w-9 text-indigo-600" aria-hidden="true" />
+              {isLoadingFiles ? (
+                <FileUp className="h-9 w-9 animate-pulse text-indigo-600" aria-hidden="true" />
+              ) : (
+                <Upload className="h-9 w-9 text-indigo-600" aria-hidden="true" />
+              )}
               <span className="mt-3 text-sm font-bold text-slate-800">
-                증빙 사진 여러 장을 드래그하거나 클릭하여 선택
+                {isLoadingFiles
+                  ? 'PDF / 이미지를 로컬 Canvas로 불러오는 중...'
+                  : '증빙 사진 또는 PDF 서류 여러 장을 드래그하거나 클릭하여 선택'}
               </span>
               <span className="mt-1 text-xs text-slate-500">
-                JPG, PNG, WebP 다건 선택 지원 · 업로드 즉시 상단 인적사항 가림막이 자동 배치됩니다.
+                JPG, PNG, WebP, PDF 지원 · 파일명에 학생 이름/번호가 있으면 자동으로 매칭됩니다.
               </span>
               <input
                 type="file"
-                accept="image/*"
+                accept="image/*,.pdf,application/pdf"
                 multiple
                 onChange={(e) => {
                   if (e.target.files) appendFilesToQueue(e.target.files);
@@ -482,7 +522,6 @@ export function EvidenceMaskingModal({
                 )}
               </div>
 
-              {/* 다건 업로드 썸네일 스트립 */}
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 {queue.map((item, idx) => (
                   <div
@@ -520,7 +559,7 @@ export function EvidenceMaskingModal({
                   + 추가
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.pdf,application/pdf"
                     multiple
                     onChange={(e) => {
                       if (e.target.files) appendFilesToQueue(e.target.files);
@@ -534,7 +573,6 @@ export function EvidenceMaskingModal({
           )}
         </div>
 
-        {/* 우측: 선택된 사진 메타 설정 & 일괄 확정 */}
         <div className="flex flex-col justify-between gap-4 md:col-span-5">
           <div className="space-y-3">
             {activePhoto ? (
@@ -547,12 +585,25 @@ export function EvidenceMaskingModal({
                 </div>
 
                 <label className="block">
-                  <span className="text-xs font-semibold text-slate-700">
-                    대상 학생 (전송 시 익명번호만 사용)
-                  </span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-700">
+                      대상 학생 (전송 시 익명번호만 사용)
+                    </span>
+                    {activePhoto.autoMatchedStudent && (
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                        <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+                        파일명 자동 매칭
+                      </span>
+                    )}
+                  </div>
                   <select
                     value={activePhoto.studentAnonId}
-                    onChange={(e) => updateActivePhoto({ studentAnonId: e.target.value })}
+                    onChange={(e) =>
+                      updateActivePhoto({
+                        studentAnonId: e.target.value,
+                        autoMatchedStudent: false,
+                      })
+                    }
                     className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
                   >
                     {roster.orderedAnonIds.map((anonId) => (
@@ -611,7 +662,7 @@ export function EvidenceMaskingModal({
               </>
             ) : (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-                좌측 영역에 결석계·진단서·체험학습 신청서 사진 여러 장을 한꺼번에 끌어다 놓으면, 각 사진의 개인정보 가림막을 조정한 뒤 일괄 등록할 수 있습니다.
+                좌측 영역에 결석계·진단서·체험학습 신청서 사진이나 전자 PDF를 끌어다 놓으면, 파일명에서 학생을 자동 매칭하고 개인정보 가림막을 적용해 일괄 등록할 수 있습니다.
               </div>
             )}
 
@@ -621,7 +672,7 @@ export function EvidenceMaskingModal({
                 Zero-PII 로컬 마스킹 보장
               </p>
               <p className="mt-1 leading-relaxed text-emerald-800">
-                가림막을 확정하면 원본 픽셀이 영구 덮어씌워진 1600px JPEG만 생성되며, 원본 사진은 IndexedDB나 외부 API로 절대 저장·전송되지 않습니다.
+                PDF 렌더링과 가림막 합성은 100% 브라우저 내부에서만 실행되며, 원본 파일은 IndexedDB나 외부 API로 절대 저장·전송되지 않습니다.
               </p>
             </div>
 
@@ -642,7 +693,7 @@ export function EvidenceMaskingModal({
             </button>
             <button
               type="button"
-              disabled={isProcessing || queue.length === 0}
+              disabled={isProcessing || isLoadingFiles || queue.length === 0}
               onClick={handleConfirmAll}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
             >

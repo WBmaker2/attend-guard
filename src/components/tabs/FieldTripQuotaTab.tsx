@@ -5,6 +5,7 @@ import type {
   StudentFieldTripSummary,
 } from '../../types/attendance';
 import { resolveStudentDisplayName } from '../../services/privacy/classRosterAnonymizer';
+import { FieldTripSimulatorCard } from '../FieldTripSimulatorCard';
 
 interface FieldTripQuotaTabProps {
   summaries: StudentFieldTripSummary[];
@@ -16,6 +17,7 @@ interface FieldTripQuotaTabProps {
     field: 'hasApplicationDoc' | 'hasReportDoc',
     value: boolean,
   ) => void;
+  onShowToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
 export function FieldTripQuotaTab({
@@ -24,6 +26,7 @@ export function FieldTripQuotaTab({
   policy,
   showRealNames,
   onToggleFieldTripDoc,
+  onShowToast,
 }: FieldTripQuotaTabProps) {
   const exceededCount = summaries.filter((s) => s.status === 'exceeded').length;
   const warningCount = summaries.filter((s) => s.status === 'warning').length;
@@ -34,6 +37,13 @@ export function FieldTripQuotaTab({
 
   return (
     <div className="space-y-5">
+      <FieldTripSimulatorCard
+        roster={roster}
+        summaries={summaries}
+        policy={policy}
+        showRealNames={showRealNames}
+        onShowToast={onShowToast}
+      />
       {/* 요약 카드 3개 */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4">

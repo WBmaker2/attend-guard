@@ -1,5 +1,6 @@
 import type {
   AnonymizedAttendanceEvent,
+  BaseRosterStudent,
   LocalClassRoster,
   RawAttendanceRow,
 } from '../../types/attendance';
@@ -8,6 +9,62 @@ const RRN_PATTERN = /\b\d{6}[- ]?[1-4]\d{6}\b/g;
 const PHONE_PATTERN = /\b01[016789][- ]?\d{3,4}[- ]?\d{4}\b/g;
 const DETAILED_MEDICAL_PATTERN =
   /(진단명|병명|상병코드|질병분류기호)\s*[:：]?\s*[^\n,;]+/gi;
+
+const BASE_ROSTER_STORAGE_KEY = 'attend_guard_base_roster_v1';
+
+export function loadStoredBaseRoster(): BaseRosterStudent[] {
+  try {
+    const raw = localStorage.getItem(BASE_ROSTER_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredBaseRoster(roster: BaseRosterStudent[]): void {
+  try {
+    localStorage.setItem(BASE_ROSTER_STORAGE_KEY, JSON.stringify(roster));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * 줄바꿈 텍스트("1 김민준", "2\t이서연", "3,박도윤" 또는 이름만 나열)를 고정 학급 명단으로 파싱합니다.
+ */
+export function parseBaseRosterText(text: string): BaseRosterStudent[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const result: BaseRosterStudent[] = [];
+  let autoNum = 1;
+
+  for (const line of lines) {
+    // 헤더 줄 건너뛰기
+    if (/^(번호|출석번호|학번)\s*[\t, ]+(성명|이름|학생명)/.test(line)) continue;
+
+    const match = line.match(/^(\d{1,3})\s*(?:번)?\s*[\t,.\s]+\s*(.+)$/);
+    if (match) {
+      const num = String(Number.parseInt(match[1], 10));
+      const name = match[2].trim().split(/[\t,]/)[0].trim();
+      if (name) {
+        result.push({ studentNumber: num, studentName: name });
+        autoNum = Math.max(autoNum, Number(num) + 1);
+      }
+    } else {
+      const name = line.split(/[\t,]/)[0].trim();
+      if (name) {
+        result.push({ studentNumber: String(autoNum), studentName: name });
+        autoNum += 1;
+      }
+    }
+  }
+  return result;
+}
 
 /**
  * 비고란(note)에 실수로 섞여 들어간 주민등록번호, 휴대전화번호, 학생 실명, 상세 병명을 제거합니다.
@@ -32,10 +89,13 @@ export function sanitizeAttendanceNote(
 }
 
 /**
- * RawAttendanceRow 배열에서 성명·학번을 브라우저 로컬 메모리(LocalClassRoster)에만 분리 보관하고,
- * 외부 전송 및 규칙 엔진에 사용할 Zero-PII AnonymizedAttendanceEvent 배열을 생성합니다.
+ * RawAttendanceRow 배열과 선택적 고정 학급 명단(개근 학생 포함)을 결합하여
+ * 성명·학번은 브라우저 로컬 메모리(LocalClassRoster)에만 분리 보관하고 Zero-PII 이벤트를 생성합니다.
  */
-export function anonymizeAttendanceRows(rows: RawAttendanceRow[]): {
+export function anonymizeAttendanceRows(
+  rows: RawAttendanceRow[],
+  baseRoster: BaseRosterStudent[] = [],
+): {
   roster: LocalClassRoster;
   events: AnonymizedAttendanceEvent[];
 } {
@@ -43,18 +103,25 @@ export function anonymizeAttendanceRows(rows: RawAttendanceRow[]): {
   const byStudentKey: Record<string, string> = {};
   const orderedAnonIds: string[] = [];
 
-  // 번호 순 정렬로 일관된 학생 01~30 익명 ID 부여
   const uniqueStudents: Array<{ key: string; studentNumber: string; studentName: string }> = [];
   const seenKeys = new Set<string>();
 
-  for (const row of rows) {
-    const num = String(row.studentNumber ?? '').trim();
-    const name = String(row.studentName ?? '').trim();
+  const registerStudent = (rawNum: string, rawName: string) => {
+    const num = String(rawNum ?? '').trim();
+    const name = String(rawName ?? '').trim();
+    if (!num && !name) return;
     const key = `${num}::${name}`;
     if (!seenKeys.has(key)) {
       seenKeys.add(key);
       uniqueStudents.push({ key, studentNumber: num, studentName: name });
     }
+  };
+
+  for (const student of baseRoster) {
+    registerStudent(student.studentNumber, student.studentName);
+  }
+  for (const row of rows) {
+    registerStudent(row.studentNumber, row.studentName);
   }
 
   uniqueStudents.sort((a, b) => {
@@ -106,6 +173,40 @@ export function anonymizeAttendanceRows(rows: RawAttendanceRow[]): {
     },
     events,
   };
+}
+
+/**
+ * 증빙 파일명(예: "김민준_체험학습신청서.pdf", "05번_진단서.jpg")에서 로컬 명단과 일치하는 학생 익명번호를 자동 추론합니다.
+ */
+export function inferStudentAnonIdFromFileName(
+  fileName: string,
+  roster: LocalClassRoster,
+): string | null {
+  const normalized = fileName.normalize('NFC');
+  // 1. 실명 매칭 (2자 이상)
+  for (const anonId of roster.orderedAnonIds) {
+    const entry = roster.byAnonId[anonId];
+    if (entry.studentName.length >= 2 && normalized.includes(entry.studentName)) {
+      return anonId;
+    }
+  }
+  // 2. 익명번호("학생05" / "학생 05") 매칭
+  const anonMatch = normalized.match(/학생\s*0?(\d{1,2})/);
+  if (anonMatch) {
+    const target = `학생 ${anonMatch[1].padStart(2, '0')}`;
+    if (roster.byAnonId[target]) return target;
+  }
+  // 3. 출석번호("05번", "5번", 선두 "05_") 매칭
+  const numMatch = normalized.match(/(?:^|[\s_-])0?(\d{1,2})(?:번|[\s_-])/);
+  if (numMatch) {
+    const targetNum = String(Number.parseInt(numMatch[1], 10));
+    for (const anonId of roster.orderedAnonIds) {
+      if (roster.byAnonId[anonId].studentNumber === targetNum) {
+        return anonId;
+      }
+    }
+  }
+  return null;
 }
 
 /**

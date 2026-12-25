@@ -12,6 +12,7 @@ export interface MonthlyCheckpointRecord {
   rawRows: RawAttendanceRow[];
   evidenceDocs: EvidenceDocItem[];
   resolvedAlertIds: string[];
+  sentNoticesByAlertId?: Record<string, string>;
   aiCrossCheck: AiCrossCheckResult | null;
   updatedAt: string;
 }

@@ -11,12 +11,14 @@ import {
   Sparkles,
   Terminal,
 } from 'lucide-react';
-import type {
-  AiCrossCheckResult,
-  AttendanceAlert,
-  EvidenceChecklistRow,
-  LocalClassRoster,
-  SchoolAttendPolicy,
+import {
+  NOTICE_TONE_LABELS,
+  type AiCrossCheckResult,
+  type AttendanceAlert,
+  type EvidenceChecklistRow,
+  type LocalClassRoster,
+  type NoticeTone,
+  type SchoolAttendPolicy,
 } from '../../types/attendance';
 import { resolveStudentDisplayName } from '../../services/privacy/classRosterAnonymizer';
 import {
@@ -30,7 +32,11 @@ interface AlertAndMissingTabProps {
   roster: LocalClassRoster;
   policy: SchoolAttendPolicy;
   showRealNames: boolean;
+  noticeTone: NoticeTone;
+  sentNoticesByAlertId: Record<string, string>;
   aiCrossCheck: AiCrossCheckResult | null;
+  onChangeNoticeTone: (tone: NoticeTone) => void;
+  onMarkNoticeSent: (alertId: string) => void;
   onToggleAlertResolved: (alertId: string) => void;
   onEditChecklistEvent: (eventId: string) => void;
   onShowToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
@@ -44,7 +50,11 @@ export function AlertAndMissingTab({
   roster,
   policy,
   showRealNames,
+  noticeTone,
+  sentNoticesByAlertId,
   aiCrossCheck,
+  onChangeNoticeTone,
+  onMarkNoticeSent,
   onToggleAlertResolved,
   onEditChecklistEvent,
   onShowToast,
@@ -63,15 +73,19 @@ export function AlertAndMissingTab({
     return true;
   });
 
-  const bulkNotices = formatBulkParentNotices(alerts, roster, policy);
+  const bulkNotices = formatBulkParentNotices(alerts, roster, policy, noticeTone);
 
   const handleCopyNotice = async (alert: AttendanceAlert) => {
-    const noticeText = formatParentNoticeForAlert(alert, roster, policy);
+    const noticeText = formatParentNoticeForAlert(alert, roster, policy, noticeTone);
+    onMarkNoticeSent(alert.id);
     try {
       await navigator.clipboard.writeText(noticeText);
       setCopiedId(alert.id);
       setExpandedNoticeId(alert.id);
-      onShowToast('로컬에서 학생 실명을 결합한 학부모 안내 문자를 클립보드에 복사했습니다.', 'success');
+      onShowToast(
+        `[${NOTICE_TONE_LABELS[noticeTone]}] 학부모 안내 문자를 복사하고 발송 이력을 기록했습니다.`,
+        'success',
+      );
       window.setTimeout(() => setCopiedId((curr) => (curr === alert.id ? null : curr)), 2200);
     } catch {
       setExpandedNoticeId(alert.id);
@@ -183,6 +197,27 @@ export function AlertAndMissingTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5 text-[11px]"
+            role="group"
+            aria-label="학부모 안내 문자 톤 선택"
+          >
+            {(['warm', 'formal', 'urgent'] as const).map((toneKey) => (
+              <button
+                key={toneKey}
+                type="button"
+                onClick={() => onChangeNoticeTone(toneKey)}
+                aria-pressed={noticeTone === toneKey}
+                className={`rounded-lg px-2 py-1 font-semibold transition ${
+                  noticeTone === toneKey
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {NOTICE_TONE_LABELS[toneKey]}
+              </button>
+            ))}
+          </div>
           <span className="text-xs text-slate-500">
             긴급 <strong className="text-rose-700">{unresolvedCriticalCount}건</strong>
           </span>
@@ -236,8 +271,9 @@ export function AlertAndMissingTab({
         <ul className="space-y-3">
           {filteredAlerts.map((alert) => {
             const isCritical = alert.severity === 'critical';
-            const noticeText = formatParentNoticeForAlert(alert, roster, policy);
+            const noticeText = formatParentNoticeForAlert(alert, roster, policy, noticeTone);
             const isExpanded = expandedNoticeId === alert.id;
+            const sentAt = sentNoticesByAlertId[alert.id];
 
             return (
               <li
@@ -286,6 +322,11 @@ export function AlertAndMissingTab({
                       {alert.source === 'ai_crosscheck' && (
                         <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
                           AI 교차검산
+                        </span>
+                      )}
+                      {sentAt && (
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+                          문자 복사됨 ({sentAt})
                         </span>
                       )}
                     </div>

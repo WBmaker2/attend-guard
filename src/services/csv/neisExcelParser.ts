@@ -1,3 +1,4 @@
+import type { CustomSymbolMapping } from '../../types/attendance';
 import { parseNeisAttendanceGrid, type CsvParseOutcome } from './neisCsvParser';
 
 /**
@@ -8,6 +9,7 @@ import { parseNeisAttendanceGrid, type CsvParseOutcome } from './neisCsvParser';
 export async function parseNeisExcelArrayBuffer(
   buffer: ArrayBuffer,
   fallbackYearMonth = '2026-05',
+  customMappings: CustomSymbolMapping[] = [],
 ): Promise<CsvParseOutcome> {
   const XLSX = await import('xlsx');
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
@@ -24,7 +26,7 @@ export async function parseNeisExcelArrayBuffer(
       Array.isArray(row) ? row.map((cell) => String(cell ?? '').trim()) : [],
     );
 
-    const outcome = parseNeisAttendanceGrid(grid, fallbackYearMonth);
+    const outcome = parseNeisAttendanceGrid(grid, fallbackYearMonth, customMappings);
     if (outcome.rows.length > 0) {
       return outcome;
     }
@@ -35,6 +37,7 @@ export async function parseNeisExcelArrayBuffer(
     warnings: [
       '엑셀 시트에서 유효한 출결 데이터를 찾지 못했습니다. (지원 형식: 행 단위 출결표 또는 1~31일 나이스 월간 출결표)',
     ],
+    unknownSymbols: [],
     detectedFormat: 'row',
   };
 }
@@ -42,9 +45,10 @@ export async function parseNeisExcelArrayBuffer(
 export async function parseNeisExcelFile(
   file: File,
   fallbackYearMonth = '2026-05',
+  customMappings: CustomSymbolMapping[] = [],
 ): Promise<CsvParseOutcome> {
   const buffer = await file.arrayBuffer();
-  return parseNeisExcelArrayBuffer(buffer, fallbackYearMonth);
+  return parseNeisExcelArrayBuffer(buffer, fallbackYearMonth, customMappings);
 }
 
 /**

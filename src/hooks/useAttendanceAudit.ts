@@ -4,19 +4,29 @@ import type {
   AnnualLedgerSummary,
   AttendanceAlert,
   AttendanceAuditResult,
+  BaseRosterStudent,
+  CustomSymbolMapping,
   EvidenceDocItem,
+  NoticeTone,
   RawAttendanceRow,
   SchoolAttendPolicy,
 } from '../types/attendance';
 import {
   decodeKoreanFile,
+  loadCustomSymbolMappings,
   parseNeisAttendanceCsv,
+  parseNeisAttendanceGrid,
+  saveCustomSymbolMappings,
 } from '../services/csv/neisCsvParser';
 import {
   downloadNeisExcelTemplate,
   parseNeisExcelFile,
 } from '../services/csv/neisExcelParser';
-import { anonymizeAttendanceRows } from '../services/privacy/classRosterAnonymizer';
+import {
+  anonymizeAttendanceRows,
+  loadStoredBaseRoster,
+  saveStoredBaseRoster,
+} from '../services/privacy/classRosterAnonymizer';
 import { runAttendanceRuleEngine } from '../services/rules/attendanceRuleEngine';
 import {
   buildAnnualLedgerSummary,
@@ -50,6 +60,7 @@ import {
 } from '../services/storage/encryptedBackup';
 import { downloadAttendReportHwpx } from '../services/export/attendReportHwpxBuilder';
 import { downloadReidentifiedAuditCsv } from '../services/export/csvExporter';
+import { downloadClosingPackageZip } from '../services/export/closingPackageZipBuilder';
 
 export interface AiRunProgress {
   running: boolean;
@@ -61,6 +72,15 @@ export interface AiRunProgress {
 
 export function useAttendanceAudit() {
   const [policy, setPolicy] = useState<SchoolAttendPolicy>(DEFAULT_SCHOOL_POLICY);
+  const [baseRoster, setBaseRosterState] = useState<BaseRosterStudent[]>(() =>
+    loadStoredBaseRoster(),
+  );
+  const [customSymbolMappings, setCustomSymbolMappingsState] = useState<CustomSymbolMapping[]>(
+    () => loadCustomSymbolMappings(),
+  );
+  const [unknownSymbols, setUnknownSymbols] = useState<string[]>([]);
+  const [lastImportedGrid, setLastImportedGrid] = useState<string[][] | null>(null);
+
   const [rawRows, setRawRows] = useState<RawAttendanceRow[]>(() => {
     return parseNeisAttendanceCsv(SAMPLE_CLASS_28_CSV).rows;
   });
@@ -68,6 +88,8 @@ export function useAttendanceAudit() {
     createSampleEvidenceDocs(),
   );
   const [resolvedAlertIds, setResolvedAlertIds] = useState<string[]>([]);
+  const [sentNoticesByAlertId, setSentNoticesByAlertId] = useState<Record<string, string>>({});
+  const [noticeTone, setNoticeTone] = useState<NoticeTone>('warm');
   const [aiCrossCheck, setAiCrossCheck] = useState<AiCrossCheckResult | null>(null);
   const [apiKey, setApiKeyState] = useState<string>(() => getStoredGeminiApiKey());
   const [offlineMode, setOfflineMode] = useState<boolean>(() => !getStoredGeminiApiKey());
@@ -109,11 +131,10 @@ export function useAttendanceAudit() {
       setSavedMonths(months);
       setAllCheckpoints(all);
     } catch {
-      // ignore IndexedDB errors in private/restricted mode
+      // ignore IndexedDB errors
     }
   }, []);
 
-  // IndexedDB 초기 복원
   useEffect(() => {
     let active = true;
     (async () => {
@@ -131,10 +152,11 @@ export function useAttendanceAudit() {
           setRawRows(existing.rawRows);
           setEvidenceDocs(existing.evidenceDocs);
           setResolvedAlertIds(existing.resolvedAlertIds ?? []);
+          setSentNoticesByAlertId(existing.sentNoticesByAlertId ?? {});
           setAiCrossCheck(existing.aiCrossCheck ?? null);
         }
       } catch {
-        // IndexedDB 불가 환경에서도 로컬 메모리 모드로 정상 동작
+        // fallback to memory state
       } finally {
         if (active) setHydrated(true);
       }
@@ -144,7 +166,6 @@ export function useAttendanceAudit() {
     };
   }, []);
 
-  // 변경 시 IndexedDB 자동 체크포인트 저장
   useEffect(() => {
     if (!hydrated) return;
     const timer = window.setTimeout(async () => {
@@ -155,6 +176,7 @@ export function useAttendanceAudit() {
           rawRows,
           evidenceDocs,
           resolvedAlertIds,
+          sentNoticesByAlertId,
           aiCrossCheck,
           updatedAt: new Date().toISOString(),
         });
@@ -164,27 +186,34 @@ export function useAttendanceAudit() {
       }
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [hydrated, policy, rawRows, evidenceDocs, resolvedAlertIds, aiCrossCheck, refreshCheckpointIndex]);
+  }, [
+    hydrated,
+    policy,
+    rawRows,
+    evidenceDocs,
+    resolvedAlertIds,
+    sentNoticesByAlertId,
+    aiCrossCheck,
+    refreshCheckpointIndex,
+  ]);
 
-  // Zero-PII 로컬 익명화
-  const { roster, events } = useMemo(() => anonymizeAttendanceRows(rawRows), [rawRows]);
+  const { roster, events } = useMemo(
+    () => anonymizeAttendanceRows(rawRows, baseRoster),
+    [rawRows, baseRoster],
+  );
 
-  // 이전 월 IndexedDB 체크포인트 기반 교외체험학습 기사용 일수 자동 이월
   const annualPriorFieldTripByAnonId = useMemo(
     () => computePriorFieldTripDaysByAnonId(allCheckpoints, policy.targetYearMonth, roster),
     [allCheckpoints, policy.targetYearMonth, roster],
   );
 
-  // 연간(3월~2월) 누적 원장
   const annualLedger: AnnualLedgerSummary = useMemo(
     () => buildAnnualLedgerSummary(allCheckpoints, policy, rawRows, roster),
     [allCheckpoints, policy, rawRows, roster],
   );
 
-  // Stage 1 OCR 프리플라이트 요약
   const ocrPreflight = useMemo(() => getOcrBatchPreflightSummary(evidenceDocs), [evidenceDocs]);
 
-  // Layer 1 결정론적 출결 규칙 엔진 + Stage 2 AI 교차검산 결과 병합
   const audit: AttendanceAuditResult = useMemo(() => {
     const base = runAttendanceRuleEngine(events, evidenceDocs, policy, roster.orderedAnonIds, {
       annualPriorFieldTripByAnonId,
@@ -279,10 +308,39 @@ export function useAttendanceAudit() {
   const setApiKey = useCallback((nextKey: string) => {
     setApiKeyState(nextKey);
     setStoredGeminiApiKey(nextKey);
-    if (nextKey.trim()) {
-      setOfflineMode(false);
-    }
+    if (nextKey.trim()) setOfflineMode(false);
   }, []);
+
+  const saveBaseRoster = useCallback(
+    (nextRoster: BaseRosterStudent[]) => {
+      setBaseRosterState(nextRoster);
+      saveStoredBaseRoster(nextRoster);
+      showToast(`고정 학급 명단 ${nextRoster.length}명(개근 포함)을 저장했습니다.`, 'success');
+    },
+    [showToast],
+  );
+
+  const saveAndApplyCustomSymbolMappings = useCallback(
+    (nextMappings: CustomSymbolMapping[]) => {
+      setCustomSymbolMappingsState(nextMappings);
+      saveCustomSymbolMappings(nextMappings);
+      setUnknownSymbols([]);
+      if (lastImportedGrid) {
+        const reparsed = parseNeisAttendanceGrid(
+          lastImportedGrid,
+          policy.targetYearMonth,
+          nextMappings,
+        );
+        if (reparsed.rows.length > 0) {
+          setRawRows(reparsed.rows);
+          showToast(`커스텀 기호 매핑을 적용해 ${reparsed.rows.length}건을 재파싱했습니다.`, 'success');
+          return;
+        }
+      }
+      showToast(`나이스 커스텀 기호 매핑 ${nextMappings.length}건을 저장했습니다.`, 'success');
+    },
+    [lastImportedGrid, policy.targetYearMonth, showToast],
+  );
 
   const updatePolicy = useCallback((patch: Partial<SchoolAttendPolicy>) => {
     setPolicy((prev) => ({ ...prev, ...patch }));
@@ -310,18 +368,21 @@ export function useAttendanceAudit() {
     (
       outcome: ReturnType<typeof parseNeisAttendanceCsv>,
       sourceLabel: string,
-    ): boolean => {
+    ): { ok: boolean; unknownSymbols: string[] } => {
       if (outcome.rows.length === 0) {
         showToast(
           outcome.warnings[0] ||
             '유효한 출결 행을 찾지 못했습니다. 엑셀(.xlsx/.xls) 또는 CSV 열 헤더를 확인해 주세요.',
           'error',
         );
-        return false;
+        return { ok: false, unknownSymbols: [] };
       }
       setRawRows(outcome.rows);
       setCsvWarnings(outcome.warnings);
+      setUnknownSymbols(outcome.unknownSymbols);
+      if (outcome.rawGrid) setLastImportedGrid(outcome.rawGrid);
       setResolvedAlertIds([]);
+      setSentNoticesByAlertId({});
       setAiCrossCheck(null);
       if (outcome.detectedYearMonth) {
         setPolicy((prev) => ({ ...prev, targetYearMonth: outcome.detectedYearMonth! }));
@@ -331,7 +392,7 @@ export function useAttendanceAudit() {
         `${sourceLabel} (${formatLabel})에서 총 ${outcome.rows.length}건의 출결 기록을 로컬 익명화하여 불러왔습니다.`,
         'success',
       );
-      return true;
+      return { ok: true, unknownSymbols: outcome.unknownSymbols };
     },
     [showToast],
   );
@@ -341,27 +402,35 @@ export function useAttendanceAudit() {
       const lower = file.name.toLowerCase();
       try {
         if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
-          const outcome = await parseNeisExcelFile(file, policy.targetYearMonth);
+          const outcome = await parseNeisExcelFile(
+            file,
+            policy.targetYearMonth,
+            customSymbolMappings,
+          );
           return applyParsedOutcome(outcome, `[${file.name}]`);
         }
         const decodedText = await decodeKoreanFile(file);
-        const outcome = parseNeisAttendanceCsv(decodedText, policy.targetYearMonth);
+        const outcome = parseNeisAttendanceCsv(
+          decodedText,
+          policy.targetYearMonth,
+          customSymbolMappings,
+        );
         return applyParsedOutcome(outcome, `[${file.name}]`);
       } catch (err) {
         const msg = err instanceof Error ? err.message : '파일을 파싱하는 중 오류가 발생했습니다.';
         showToast(msg, 'error');
-        return false;
+        return { ok: false, unknownSymbols: [] };
       }
     },
-    [policy.targetYearMonth, applyParsedOutcome, showToast],
+    [policy.targetYearMonth, customSymbolMappings, applyParsedOutcome, showToast],
   );
 
   const importClipboardText = useCallback(
     (text: string) => {
-      const outcome = parseNeisAttendanceCsv(text, policy.targetYearMonth);
+      const outcome = parseNeisAttendanceCsv(text, policy.targetYearMonth, customSymbolMappings);
       return applyParsedOutcome(outcome, '붙여넣기 표');
     },
-    [policy.targetYearMonth, applyParsedOutcome],
+    [policy.targetYearMonth, customSymbolMappings, applyParsedOutcome],
   );
 
   const downloadExcelTemplate = useCallback(async () => {
@@ -402,8 +471,10 @@ export function useAttendanceAudit() {
     setRawRows(outcome.rows);
     setEvidenceDocs(createSampleEvidenceDocs());
     setResolvedAlertIds([]);
+    setSentNoticesByAlertId({});
     setAiCrossCheck(null);
     setCsvWarnings([]);
+    setUnknownSymbols([]);
     showToast('초등 28명 학급 모의 출결 데이터와 샘플 마스킹 증빙 3건을 불러왔습니다.', 'success');
   }, [showToast]);
 
@@ -415,6 +486,7 @@ export function useAttendanceAudit() {
         setRawRows(saved.rawRows);
         setEvidenceDocs(saved.evidenceDocs);
         setResolvedAlertIds(saved.resolvedAlertIds ?? []);
+        setSentNoticesByAlertId(saved.sentNoticesByAlertId ?? {});
         setAiCrossCheck(saved.aiCrossCheck ?? null);
         showToast(`${yearMonth} 저장 체크포인트를 복원했습니다.`, 'info');
       } else {
@@ -430,6 +502,12 @@ export function useAttendanceAudit() {
     );
   }, []);
 
+  const markNoticeSent = useCallback((alertId: string) => {
+    const now = new Date();
+    const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    setSentNoticesByAlertId((prev) => ({ ...prev, [alertId]: stamp }));
+  }, []);
+
   const markFieldTripDocSubmitted = useCallback(
     (eventId: string, field: 'hasApplicationDoc' | 'hasReportDoc', value: boolean) => {
       setRawRows((prev) =>
@@ -442,10 +520,7 @@ export function useAttendanceAudit() {
   const addEvidenceDocs = useCallback(
     (docs: EvidenceDocItem[]) => {
       setEvidenceDocs((prev) => [...docs, ...prev]);
-      showToast(
-        `🔒 로컬 마스킹 완료된 증빙 ${docs.length}건을 등록했습니다.`,
-        'success',
-      );
+      showToast(`🔒 로컬 마스킹 완료된 증빙 ${docs.length}건을 등록했습니다.`, 'success');
     },
     [showToast],
   );
@@ -533,8 +608,7 @@ export function useAttendanceAudit() {
       const fileName = await downloadAttendReportHwpx(policy, audit, roster);
       showToast(`월말 출결 점검표 [${fileName}] 생성을 완료했습니다.`, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'HWPX 생성 오류';
-      showToast(msg, 'error');
+      showToast(err instanceof Error ? err.message : 'HWPX 생성 오류', 'error');
     }
   }, [policy, audit, roster, showToast]);
 
@@ -543,10 +617,24 @@ export function useAttendanceAudit() {
       const fileName = downloadReidentifiedAuditCsv(policy, audit, roster);
       showToast(`실명 재결합 CSV [${fileName}] 내보내기를 완료했습니다.`, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'CSV 생성 오류';
-      showToast(msg, 'error');
+      showToast(err instanceof Error ? err.message : 'CSV 생성 오류', 'error');
     }
   }, [policy, audit, roster, showToast]);
+
+  const exportClosingZip = useCallback(async () => {
+    try {
+      const fileName = await downloadClosingPackageZip(
+        policy,
+        audit,
+        roster,
+        evidenceDocs,
+        noticeTone,
+      );
+      showToast(`감사 대비 마감 패키지 [${fileName}] (HWPX+CSV+증빙철+안내문)를 생성했습니다.`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '마감 ZIP 생성 오류', 'error');
+    }
+  }, [policy, audit, roster, evidenceDocs, noticeTone, showToast]);
 
   const exportEncryptedBackup = useCallback(
     async (passphrase: string): Promise<boolean> => {
@@ -556,6 +644,7 @@ export function useAttendanceAudit() {
         rawRows,
         evidenceDocs,
         resolvedAlertIds,
+        sentNoticesByAlertId,
         aiCrossCheck,
         updatedAt: new Date().toISOString(),
       };
@@ -571,7 +660,16 @@ export function useAttendanceAudit() {
       showToast(`암호화 백업 파일 [${fileName}]을 안전하게 내려받았습니다.`, 'success');
       return true;
     },
-    [policy, rawRows, evidenceDocs, resolvedAlertIds, aiCrossCheck, allCheckpoints, showToast],
+    [
+      policy,
+      rawRows,
+      evidenceDocs,
+      resolvedAlertIds,
+      sentNoticesByAlertId,
+      aiCrossCheck,
+      allCheckpoints,
+      showToast,
+    ],
   );
 
   const restoreEncryptedBackup = useCallback(
@@ -587,6 +685,7 @@ export function useAttendanceAudit() {
       setRawRows(latest.rawRows);
       setEvidenceDocs(latest.evidenceDocs);
       setResolvedAlertIds(latest.resolvedAlertIds ?? []);
+      setSentNoticesByAlertId(latest.sentNoticesByAlertId ?? {});
       setAiCrossCheck(latest.aiCrossCheck ?? null);
       showToast(`총 ${records.length}개월 체크포인트를 암호화 백업에서 복원했습니다.`, 'success');
       return true;
@@ -596,6 +695,9 @@ export function useAttendanceAudit() {
 
   return {
     policy,
+    baseRoster,
+    customSymbolMappings,
+    unknownSymbols,
     rawRows,
     roster,
     events,
@@ -607,6 +709,8 @@ export function useAttendanceAudit() {
     apiKey,
     offlineMode,
     showRealNames,
+    noticeTone,
+    sentNoticesByAlertId,
     savedMonths,
     csvWarnings,
     toast,
@@ -614,6 +718,9 @@ export function useAttendanceAudit() {
     setApiKey,
     setOfflineMode,
     setShowRealNames,
+    setNoticeTone,
+    saveBaseRoster,
+    saveAndApplyCustomSymbolMappings,
     updatePolicy,
     addDiscretionaryHoliday,
     removeDiscretionaryHoliday,
@@ -625,6 +732,7 @@ export function useAttendanceAudit() {
     loadSample28Class,
     switchCheckpointMonth,
     toggleAlertResolved,
+    markNoticeSent,
     markFieldTripDocSubmitted,
     addEvidenceDocs,
     updateEvidenceDoc,
@@ -632,6 +740,7 @@ export function useAttendanceAudit() {
     runAiPipeline,
     exportHwpx,
     exportCsv,
+    exportClosingZip,
     exportEncryptedBackup,
     restoreEncryptedBackup,
     showToast,

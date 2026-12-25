@@ -14,6 +14,7 @@ export const DEFAULT_SCHOOL_POLICY: SchoolAttendPolicy = {
   fieldTripReportDeadlineDays: 7,
   longAbsenceAlertDays: 7,
   includeApprovalBlockInHwpx: true,
+  idlePrivacyLockMinutes: 10,
   discretionaryHolidays: ['2026-05-01'], // 개교기념일/재량휴업일 예시
 };
 

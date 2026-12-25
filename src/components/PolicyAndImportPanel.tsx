@@ -10,8 +10,10 @@ import {
   Plus,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Upload,
+  Users,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -24,6 +26,8 @@ interface PolicyAndImportPanelProps {
   policy: SchoolAttendPolicy;
   apiKey: string;
   offlineMode: boolean;
+  baseRosterCount: number;
+  customSymbolsCount: number;
   savedMonths: string[];
   csvWarnings: string[];
   aiProgress: AiRunProgress;
@@ -32,10 +36,12 @@ interface PolicyAndImportPanelProps {
   onUpdatePolicy: (patch: Partial<SchoolAttendPolicy>) => void;
   onAddHoliday: (date: string) => void;
   onRemoveHoliday: (date: string) => void;
-  onImportFile: (file: File) => Promise<boolean>;
-  onImportClipboardText: (text: string) => boolean;
+  onImportFile: (file: File) => Promise<{ ok: boolean; unknownSymbols: string[] }>;
+  onImportClipboardText: (text: string) => { ok: boolean; unknownSymbols: string[] };
   onDownloadExcelTemplate: () => void;
   onOpenAddEventModal: () => void;
+  onOpenRosterModal: () => void;
+  onOpenSymbolWizard: () => void;
   onLoadSample: () => void;
   onSwitchMonth: (yearMonth: string) => void;
   onSetApiKey: (key: string) => void;
@@ -48,6 +54,8 @@ export function PolicyAndImportPanel({
   policy,
   apiKey,
   offlineMode,
+  baseRosterCount,
+  customSymbolsCount,
   savedMonths,
   csvWarnings,
   aiProgress,
@@ -60,6 +68,8 @@ export function PolicyAndImportPanel({
   onImportClipboardText,
   onDownloadExcelTemplate,
   onOpenAddEventModal,
+  onOpenRosterModal,
+  onOpenSymbolWizard,
   onLoadSample,
   onSwitchMonth,
   onSetApiKey,
@@ -80,7 +90,10 @@ export function PolicyAndImportPanel({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    await onImportFile(file);
+    const res = await onImportFile(file);
+    if (res.unknownSymbols.length > 0) {
+      onOpenSymbolWizard();
+    }
     e.target.value = '';
   };
 
@@ -89,7 +102,10 @@ export function PolicyAndImportPanel({
     setIsDragOver(false);
     const file = e.dataTransfer.files?.[0];
     if (file) {
-      await onImportFile(file);
+      const res = await onImportFile(file);
+      if (res.unknownSymbols.length > 0) {
+        onOpenSymbolWizard();
+      }
     }
   };
 
@@ -158,6 +174,22 @@ export function PolicyAndImportPanel({
             </button>
             <button
               type="button"
+              onClick={onOpenRosterModal}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              <Users className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+              고정 명단{baseRosterCount > 0 ? ` (${baseRosterCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSymbolWizard}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
+              기호 매핑{customSymbolsCount > 0 ? ` (${customSymbolsCount})` : ''}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowPasteBox((prev) => !prev)}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
             >
@@ -207,9 +239,11 @@ export function PolicyAndImportPanel({
               <button
                 type="button"
                 onClick={() => {
-                  if (onImportClipboardText(pasteText)) {
+                  const res = onImportClipboardText(pasteText);
+                  if (res.ok) {
                     setPasteText('');
                     setShowPasteBox(false);
+                    if (res.unknownSymbols.length > 0) onOpenSymbolWizard();
                   }
                 }}
                 className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700"

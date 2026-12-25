@@ -1,5 +1,18 @@
 export type SchoolLevel = 'elementary' | 'middle' | 'high';
 
+export type NoticeTone = 'warm' | 'formal' | 'urgent';
+
+export interface BaseRosterStudent {
+  studentNumber: string;
+  studentName: string;
+}
+
+export interface CustomSymbolMapping {
+  symbol: string;
+  category: AttendanceCategory;
+  unitDays: 0.5 | 1.0;
+}
+
 export interface SchoolAttendPolicy {
   schoolName: string;
   gradeClass: string;
@@ -13,6 +26,7 @@ export interface SchoolAttendPolicy {
   fieldTripReportDeadlineDays: number; // 교외체험학습 결과보고서 제출 기한 (기본 7일)
   longAbsenceAlertDays: number; // 누적 미인정결석 장기 관리 기준 (기본 7일)
   includeApprovalBlockInHwpx: boolean; // .hwpx 결재란(담임·부장·교감·교장) 포함
+  idlePrivacyLockMinutes: number; // 공용 PC 유휴 시 자동 익명 전환(분, 0=해제)
   discretionaryHolidays: string[]; // YYYY-MM-DD (학교 재량휴업일·개교기념일)
 }
 
@@ -149,7 +163,7 @@ export interface FieldTripEventSummary {
   unitDays: number;
   hasApplyDoc: boolean;
   hasReportDoc: boolean;
-  reportOverdueDays: number; // 0이면 기한 내 또는 제출 완료
+  reportOverdueDays: number;
 }
 
 export interface StudentFieldTripSummary {
@@ -218,7 +232,7 @@ export interface AiCrossCheckFinding {
   summary: string;
   dateRange: string;
   requiredDocLabel: string;
-  politeParentNoticeTemplate: string; // "{{학생명}}" 플레이스홀더 사용
+  politeParentNoticeTemplate: string;
 }
 
 export interface AiCrossCheckResult {
@@ -242,12 +256,15 @@ export interface AnnualStudentLedgerRow {
   totalSickAbsenceDays: number;
   totalUnexcusedAbsenceDays: number;
   totalRecognizedAbsenceDays: number;
+  totalOtherAbsenceDays: number;
+  totalSickTardyLeave: number;
   totalUnexcusedTardyLeave: number;
+  isPerfectAttendance: boolean;
   status: 'ok' | 'warning' | 'exceeded';
 }
 
 export interface AnnualLedgerSummary {
-  schoolYear: number; // 예: 2026 (2026-03 ~ 2027-02)
+  schoolYear: number;
   includedMonths: string[];
   monthlyTrend: Array<{
     yearMonth: string;
@@ -257,6 +274,37 @@ export interface AnnualLedgerSummary {
     recognizedAbsenceDays: number;
   }>;
   students: AnnualStudentLedgerRow[];
+}
+
+export interface NeisRemarkRow {
+  studentKey: string;
+  studentNumber: string;
+  studentName: string;
+  anonId: string;
+  isPerfectAttendance: boolean;
+  draftRemark: string;
+  warnings: string[];
+}
+
+/**
+ * 학년부장·교무실 다학급 취합용 Zero-PII 익명 요약 JSON (학생 실명·학번 일체 미포함)
+ */
+export interface GradeClassZeroPiiSummary {
+  format: 'attend-guard-grade-summary';
+  version: 1;
+  schoolName: string;
+  gradeClass: string;
+  targetYearMonth: string;
+  readinessPercent: number;
+  totalStudents: number;
+  fieldTripCautionCount: number;
+  missingEvidenceCount: number;
+  unexcusedAlertCount: number;
+  sickAbsenceDays: number;
+  recognizedAbsenceDays: number;
+  fieldTripDays: number;
+  unexcusedAbsenceDays: number;
+  exportedAt: string;
 }
 
 export const ATTENDANCE_CATEGORY_LABELS: Record<AttendanceCategory, string> = {
@@ -277,4 +325,10 @@ export const EVIDENCE_DOC_TYPE_LABELS: Record<EvidenceDocType, string> = {
   FIELD_TRIP_REPORT: '교외체험학습 결과보고서',
   ATTENDANCE_RECOGNIZED: '출석인정 증빙서류',
   UNKNOWN: '미분류 서류',
+};
+
+export const NOTICE_TONE_LABELS: Record<NoticeTone, string> = {
+  warm: '따뜻한 담임체',
+  formal: '정중한 공문체',
+  urgent: '마감 임박 안내체',
 };

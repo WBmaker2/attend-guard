@@ -1,7 +1,9 @@
 import { useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   CalendarCheck2,
+  CalendarDays,
   CalendarRange,
   ClipboardCheck,
   Cpu,
@@ -18,29 +20,38 @@ import {
 } from 'lucide-react';
 import type { RawAttendanceRow } from './types/attendance';
 import { useAttendanceAudit } from './hooks/useAttendanceAudit';
+import { useIdlePrivacyLock } from './hooks/useIdlePrivacyLock';
 import { PolicyAndImportPanel } from './components/PolicyAndImportPanel';
 import { EvidenceMaskingModal } from './components/EvidenceMaskingModal';
 import { AttendanceEventEditorModal } from './components/AttendanceEventEditorModal';
 import { BackupRestoreModal } from './components/BackupRestoreModal';
+import { ClassRosterManagerModal } from './components/ClassRosterManagerModal';
+import { NeisImportWizardModal } from './components/NeisImportWizardModal';
 import { AlertAndMissingTab } from './components/tabs/AlertAndMissingTab';
 import { FieldTripQuotaTab } from './components/tabs/FieldTripQuotaTab';
 import { EvidenceReviewTab } from './components/tabs/EvidenceReviewTab';
 import { AnnualSummaryTab } from './components/tabs/AnnualSummaryTab';
+import { CalendarAndGradeTab } from './components/tabs/CalendarAndGradeTab';
 
-type TabKey = 'alerts' | 'fieldTrip' | 'evidence' | 'annual';
+type TabKey = 'alerts' | 'fieldTrip' | 'evidence' | 'annual' | 'calendarGrade';
 
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'alerts', label: '월말 위험 경보 & 증빙 누락' },
-  { key: 'fieldTrip', label: '교외체험학습 잔여일수 보드' },
-  { key: 'evidence', label: '증빙 사진 OCR 검수 그리드' },
-  { key: 'annual', label: '연간 출결·체험학습 원장' },
+  { key: 'fieldTrip', label: '교외체험학습 잔여·시뮬레이터' },
+  { key: 'evidence', label: '증빙 사진·PDF OCR 검수' },
+  { key: 'annual', label: '연간 원장 & 생기부 특기사항' },
+  { key: 'calendarGrade', label: '캘린더 · 학년 취합' },
 ];
 
 export function App() {
   const {
     policy,
+    baseRoster,
+    customSymbolMappings,
+    unknownSymbols,
     rawRows,
     roster,
+    events,
     evidenceDocs,
     audit,
     annualLedger,
@@ -49,6 +60,8 @@ export function App() {
     apiKey,
     offlineMode,
     showRealNames,
+    noticeTone,
+    sentNoticesByAlertId,
     savedMonths,
     csvWarnings,
     toast,
@@ -56,6 +69,9 @@ export function App() {
     setApiKey,
     setOfflineMode,
     setShowRealNames,
+    setNoticeTone,
+    saveBaseRoster,
+    saveAndApplyCustomSymbolMappings,
     updatePolicy,
     addDiscretionaryHoliday,
     removeDiscretionaryHoliday,
@@ -67,6 +83,7 @@ export function App() {
     loadSample28Class,
     switchCheckpointMonth,
     toggleAlertResolved,
+    markNoticeSent,
     markFieldTripDocSubmitted,
     addEvidenceDocs,
     updateEvidenceDoc,
@@ -74,6 +91,7 @@ export function App() {
     runAiPipeline,
     exportHwpx,
     exportCsv,
+    exportClosingZip,
     exportEncryptedBackup,
     restoreEncryptedBackup,
     showToast,
@@ -84,9 +102,24 @@ export function App() {
   const [editorModalOpen, setEditorModalOpen] = useState(false);
   const [editingRow, setEditingRow] = useState<RawAttendanceRow | null>(null);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [rosterModalOpen, setRosterModalOpen] = useState(false);
+  const [symbolWizardOpen, setSymbolWizardOpen] = useState(false);
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabIdPrefix = useId();
+
+  // 교무실 공용 PC 개인정보 보호: 일정 시간 미조작 시 자동 익명 모드 전환
+  useIdlePrivacyLock({
+    enabled: showRealNames && (policy.idlePrivacyLockMinutes ?? 10) > 0,
+    idleMinutes: policy.idlePrivacyLockMinutes ?? 10,
+    onLock: () => {
+      setShowRealNames(false);
+      showToast(
+        `${policy.idlePrivacyLockMinutes}분 이상 미조작으로 학생 개인정보 보호를 위해 [익명 번호 표시]로 자동 전환했습니다.`,
+        'info',
+      );
+    },
+  });
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const idx = TABS.findIndex((t) => t.key === activeTab);
@@ -126,7 +159,7 @@ export function App() {
                     AttendGuard
                   </h1>
                   <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-                    Zero-PII · PWA
+                    v2.0 · Zero-PII · PWA
                   </span>
                 </div>
                 <p className="text-xs text-slate-500">
@@ -135,11 +168,11 @@ export function App() {
               </div>
             </div>
 
-            <div className="no-print flex flex-wrap items-center gap-2">
+            <div className="no-print flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setOfflineMode(!offlineMode)}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
                   offlineMode
                     ? 'border-slate-800 bg-slate-900 text-white'
                     : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
@@ -148,12 +181,12 @@ export function App() {
                 {offlineMode ? (
                   <>
                     <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
-                    오프라인 모드
+                    오프라인
                   </>
                 ) : (
                   <>
                     <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                    AI 교차검산 모드
+                    AI 모드
                   </>
                 )}
               </button>
@@ -161,7 +194,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowRealNames((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                 title="교무실 화면 공유 시 학생 이름을 익명 번호로 가릴 수 있습니다."
               >
                 {showRealNames ? (
@@ -180,7 +213,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setBackupModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
               >
                 <HardDriveDownload className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
                 암호화 백업
@@ -189,7 +222,7 @@ export function App() {
               <button
                 type="button"
                 onClick={exportHwpx}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700"
               >
                 <FileText className="h-3.5 w-3.5" aria-hidden="true" />
                 마감 점검표 .hwpx
@@ -197,8 +230,18 @@ export function App() {
 
               <button
                 type="button"
+                onClick={exportClosingZip}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-slate-800"
+                title="점검표(.hwpx) + 실명 CSV + 번호순 증빙철 + 학부모 안내문을 한 번에 압축합니다."
+              >
+                <Archive className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                마감 패키지 .zip
+              </button>
+
+              <button
+                type="button"
                 onClick={exportCsv}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 transition hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 transition hover:bg-slate-50"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
                 CSV
@@ -277,6 +320,8 @@ export function App() {
           policy={policy}
           apiKey={apiKey}
           offlineMode={offlineMode}
+          baseRosterCount={baseRoster.length}
+          customSymbolsCount={customSymbolMappings.length}
           savedMonths={savedMonths}
           csvWarnings={csvWarnings}
           aiProgress={aiProgress}
@@ -292,6 +337,8 @@ export function App() {
             setEditingRow(null);
             setEditorModalOpen(true);
           }}
+          onOpenRosterModal={() => setRosterModalOpen(true)}
+          onOpenSymbolWizard={() => setSymbolWizardOpen(true)}
           onLoadSample={loadSample28Class}
           onSwitchMonth={switchCheckpointMonth}
           onSetApiKey={setApiKey}
@@ -300,7 +347,7 @@ export function App() {
           onOpenMaskingModal={() => setMaskModalOpen(true)}
         />
 
-        {/* 4-Tab 대시보드 */}
+        {/* 5-Tab 대시보드 */}
         <section aria-label="월말 출결 마감 점검 워크스페이스" className="space-y-4">
           <div className="border-b border-slate-200">
             <div
@@ -311,14 +358,16 @@ export function App() {
             >
               {TABS.map((tab, idx) => {
                 const selected = activeTab === tab.key;
-                const badgeCount =
+                const badgeText =
                   tab.key === 'alerts'
-                    ? audit.alerts.filter((a) => !a.resolved).length
+                    ? String(audit.alerts.filter((a) => !a.resolved).length)
                     : tab.key === 'fieldTrip'
-                      ? audit.fieldTripSummaries.length
+                      ? String(audit.fieldTripSummaries.length)
                       : tab.key === 'evidence'
-                        ? evidenceDocs.length
-                        : annualLedger.includedMonths.length;
+                        ? String(evidenceDocs.length)
+                        : tab.key === 'annual'
+                          ? `${annualLedger.includedMonths.length}개월`
+                          : '달력';
 
                 return (
                   <button
@@ -332,7 +381,7 @@ export function App() {
                     aria-selected={selected}
                     tabIndex={selected ? 0 : -1}
                     onClick={() => setActiveTab(tab.key)}
-                    className={`ag-tab flex flex-none items-center gap-2 px-4 py-3 text-xs font-bold transition sm:text-sm ${
+                    className={`ag-tab flex flex-none items-center gap-2 px-3.5 py-3 text-xs font-bold transition sm:text-sm ${
                       selected ? 'text-indigo-700' : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
@@ -344,6 +393,9 @@ export function App() {
                     {tab.key === 'annual' && (
                       <CalendarRange className="h-4 w-4" aria-hidden="true" />
                     )}
+                    {tab.key === 'calendarGrade' && (
+                      <CalendarDays className="h-4 w-4" aria-hidden="true" />
+                    )}
                     <span>{tab.label}</span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
@@ -352,7 +404,7 @@ export function App() {
                           : 'bg-slate-200/80 text-slate-600'
                       }`}
                     >
-                      {tab.key === 'annual' ? `${badgeCount}개월` : badgeCount}
+                      {badgeText}
                     </span>
                   </button>
                 );
@@ -372,7 +424,11 @@ export function App() {
                 roster={roster}
                 policy={policy}
                 showRealNames={showRealNames}
+                noticeTone={noticeTone}
+                sentNoticesByAlertId={sentNoticesByAlertId}
                 aiCrossCheck={aiCrossCheck}
+                onChangeNoticeTone={setNoticeTone}
+                onMarkNoticeSent={markNoticeSent}
                 onToggleAlertResolved={toggleAlertResolved}
                 onEditChecklistEvent={handleOpenEditEvent}
                 onShowToast={showToast}
@@ -392,6 +448,7 @@ export function App() {
                 policy={policy}
                 showRealNames={showRealNames}
                 onToggleFieldTripDoc={markFieldTripDocSubmitted}
+                onShowToast={showToast}
               />
             )}
           </div>
@@ -425,21 +482,39 @@ export function App() {
                 ledger={annualLedger}
                 policy={policy}
                 showRealNames={showRealNames}
+                onShowToast={showToast}
+              />
+            )}
+          </div>
+
+          <div
+            role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-calendarGrade`}
+            hidden={activeTab !== 'calendarGrade'}
+          >
+            {activeTab === 'calendarGrade' && (
+              <CalendarAndGradeTab
+                policy={policy}
+                events={events}
+                roster={roster}
+                audit={audit}
+                showRealNames={showRealNames}
+                onShowToast={showToast}
               />
             )}
           </div>
         </section>
       </main>
 
-      {/* 하단 Zero-PII 푸터 */}
+      {/* 하단 Zero-PII & 유휴 잠금 상태 푸터 */}
       <footer className="no-print border-t border-slate-200 bg-white py-4 text-center text-[11px] text-slate-500">
         <span className="inline-flex items-center gap-1 font-medium text-slate-600">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-          AttendGuard Zero-PII · 오프라인 PWA 지원 — 학생 실명·학번은 브라우저 로컬에만 보관되며 외부 AI에는 익명번호와 마스킹 이미지(1600px JPEG)만 전송됩니다.
+          AttendGuard v2.0 Zero-PII · 오프라인 PWA · 공용 PC {policy.idlePrivacyLockMinutes}분 미조작 시 자동 익명 잠금
         </span>
       </footer>
 
-      {/* 다건 증빙 로컬 가림막 네이티브 모달 */}
+      {/* 다건 증빙(사진/PDF) 로컬 가림막 모달 */}
       <EvidenceMaskingModal
         open={maskModalOpen}
         roster={roster}
@@ -465,6 +540,23 @@ export function App() {
         }}
         onSave={saveAttendanceRow}
         onDelete={deleteAttendanceRow}
+      />
+
+      {/* 고정 학급 명단 관리 모달 */}
+      <ClassRosterManagerModal
+        open={rosterModalOpen}
+        baseRoster={baseRoster}
+        onClose={() => setRosterModalOpen(false)}
+        onSaveRoster={saveBaseRoster}
+      />
+
+      {/* 나이스 커스텀 기호 매핑 마법사 모달 */}
+      <NeisImportWizardModal
+        open={symbolWizardOpen}
+        mappings={customSymbolMappings}
+        detectedUnknownSymbols={unknownSymbols}
+        onClose={() => setSymbolWizardOpen(false)}
+        onSaveAndApply={saveAndApplyCustomSymbolMappings}
       />
 
       {/* AES-256-GCM 암호화 백업·복원 모달 */}

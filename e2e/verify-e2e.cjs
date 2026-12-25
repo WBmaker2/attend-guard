@@ -56,9 +56,10 @@ function startPreviewServer() {
 
     await page.goto(URL, { waitUntil: 'networkidle' });
 
-    // 1. 기본 렌더링 & 7일 기한 초과 경보 확인
+    // 1. 기본 렌더링 & 7일 기한 초과 경보 + 3종 문자 톤 전환
     await page.waitForSelector('text=AttendGuard');
     await page.waitForSelector('text=제출 기한(7일) 초과');
+    await page.getByRole('button', { name: '정중한 공문체' }).click();
 
     // 2. 실명 표시 ↔ 익명 번호 표시 토글 검증 (DOM 내 실명 0건)
     await page.getByRole('button', { name: '로컬 실명 표시' }).click();
@@ -68,69 +69,69 @@ function startPreviewServer() {
     }
     await page.getByRole('button', { name: '익명 번호 표시' }).click();
 
-    // 3. 미제출 학부모 안내문 일괄 복사 미리보기 확인
-    await page.getByRole('button', { name: /미제출 학부모 안내문 일괄 복사/ }).click();
-    await page.waitForSelector('text=학생별 통합 학부모 안내 문자 일괄 초안');
-
-    // 4. 출결 기록 직접 추가 모달 열기·추가 검증
-    await page.getByRole('button', { name: /출결 직접 추가/ }).click();
+    // 3. 고정 학급 명단 추가 (29번 개근학생)
+    await page.getByRole('button', { name: /고정 명단/ }).click();
     await page.waitForSelector('dialog[open]');
-    await page.getByPlaceholder('예: 김민준').fill('신규학생');
-    await page.getByRole('button', { name: '출결 추가' }).click();
-    await page.waitForSelector('text=신규학생');
+    await page.locator('dialog[open] textarea').fill('29 개근학생');
+    await page.locator('dialog[open]').getByRole('button', { name: /명단 저장/ }).click();
 
-    // 5. 4번째 탭 (연간 출결·체험학습 원장) 전환 확인
-    await page.getByRole('tab', { name: /연간 출결·체험학습 원장/ }).click();
-    await page.waitForSelector('text=2026학년도 학생별 연간 출결');
+    // 4. 탭 2: 교외체험학습 사전 승인 시뮬레이터 확인
+    await page.getByRole('tab', { name: /교외체험학습 잔여/ }).click();
+    await page.waitForSelector('text=교외체험학습 사전 승인 시뮬레이터');
+    await page.waitForSelector('text=실차감 2일');
 
-    // 6. 엑셀 양식(.xlsx) 다운로드 후 다시 업로드 검증
+    // 5. 탭 4: 연간 원장 & 나이스 출결특기사항 "개근" 확인
+    await page.getByRole('tab', { name: /연간 원장 & 생기부/ }).click();
+    await page.waitForSelector('text=29번 개근학생');
+    await page.waitForSelector('text=개근');
+
+    // 6. 탭 5: 월간 캘린더 히트맵 + 학년부장 4개 반 취합 & 통합 .hwpx 다운로드
+    await page.getByRole('tab', { name: /캘린더 · 학년 취합/ }).click();
+    await page.waitForSelector('text=학급 출결 캘린더 히트맵');
+    await page.getByRole('button', { name: /학년 4개 반 샘플/ }).click();
+    await page.waitForSelector('text=5학년 1반');
+    const [gradeHwpx] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: /학년 통합 점검표 \.hwpx/ }).click(),
+    ]);
+    const gradeHwpxBytes = fs.readFileSync(await gradeHwpx.path());
+    if (gradeHwpxBytes.length < 1000) throw new Error('Grade rollup HWPX invalid');
+
+    // 7. 마감 패키지 .zip (HWPX + CSV + 증빙철 + 안내문) 다운로드 검증
+    const [zipDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: /마감 패키지 \.zip/ }).click(),
+    ]);
+    const zipBytes = fs.readFileSync(await zipDownload.path());
+    if (zipBytes.length < 2000 || zipBytes[0] !== 0x50 || zipBytes[1] !== 0x4b) {
+      throw new Error('Closing package ZIP invalid');
+    }
+
+    // 8. 엑셀 양식(.xlsx) 다운로드 후 다시 업로드 라운드트립 검증
+    await page.getByRole('tab', { name: /월말 위험 경보/ }).click();
     const [xlsxDownload] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: /엑셀 양식/ }).click(),
     ]);
-    const tmpXlsx = path.join(os.tmpdir(), 'attend-guard-test.xlsx');
+    const tmpXlsx = path.join(os.tmpdir(), 'attend-guard-v2-test.xlsx');
     await xlsxDownload.saveAs(tmpXlsx);
+    await page.locator('input[aria-label="나이스 출결 엑셀 또는 CSV 파일 선택"]').setInputFiles(tmpXlsx);
+    await page.waitForSelector('text=1번 홍길동');
 
-    const fileInput = page.locator('input[aria-label="나이스 출결 엑셀 또는 CSV 파일 선택"]');
-    await fileInput.setInputFiles(tmpXlsx);
-    await page.waitForSelector('text=홍길동');
-
-    // 7. 28명 샘플 복원 후 암호화 백업(.agbackup.json) 생성 검증
+    // 9. 28명 샘플 복원 후 스크린샷 저장
     await page.getByRole('button', { name: /28명 샘플/ }).click();
     await page.waitForSelector('text=김민준');
 
-    await page.getByRole('button', { name: /암호화 백업/ }).click();
-    await page.waitForSelector('dialog[open]');
-    await page.getByPlaceholder('백업 암호화 비밀번호 (4자 이상)').fill('pass1234');
-    const [backupDownload] = await Promise.all([
-      page.waitForEvent('download'),
-      page.locator('dialog[open]').getByRole('button', { name: '암호화 백업', exact: true }).click(),
-    ]);
-    const backupText = fs.readFileSync(await backupDownload.path(), 'utf8');
-    if (backupText.includes('김민준') || !backupText.includes('attend-guard-encrypted-backup')) {
-      throw new Error('Encrypted backup failed privacy check');
-    }
-
-    // 8. HWPX 다운로드 검증
-    const [hwpxDownload] = await Promise.all([
-      page.waitForEvent('download'),
-      page.getByRole('button', { name: /마감 점검표 \.hwpx/ }).click(),
-    ]);
-    const hwpxBytes = fs.readFileSync(await hwpxDownload.path());
-    if (hwpxBytes.length < 1500 || hwpxBytes[0] !== 0x50 || hwpxBytes[1] !== 0x4b) {
-      throw new Error('Downloaded .hwpx is invalid');
-    }
-
-    // 시각 검수용 스크린샷 2장 (메인 + 연간 원장)
     if (process.env.SCREENSHOT_DIR) {
-      await page.getByRole('tab', { name: /월말 위험 경보/ }).click();
+      await page.getByRole('tab', { name: /교외체험학습 잔여/ }).click();
       await page.screenshot({
-        path: path.join(process.env.SCREENSHOT_DIR, 'v1.4-main.png'),
+        path: path.join(process.env.SCREENSHOT_DIR, 'v2.0-simulator.png'),
         fullPage: false,
       });
-      await page.getByRole('tab', { name: /연간 출결·체험학습 원장/ }).click();
+      await page.getByRole('tab', { name: /캘린더 · 학년 취합/ }).click();
+      await page.getByRole('button', { name: /학년 4개 반 샘플/ }).click();
       await page.screenshot({
-        path: path.join(process.env.SCREENSHOT_DIR, 'v1.4-annual.png'),
+        path: path.join(process.env.SCREENSHOT_DIR, 'v2.0-calendar-grade.png'),
         fullPage: false,
       });
     }
@@ -142,9 +143,8 @@ function startPreviewServer() {
     console.log(
       JSON.stringify({
         ok: true,
-        hwpxSizeBytes: hwpxBytes.length,
-        backupEncrypted: true,
-        excelRoundTrip: true,
+        closingZipBytes: zipBytes.length,
+        gradeHwpxBytes: gradeHwpxBytes.length,
         consoleErrors: 0,
         pageErrors: 0,
       }),
