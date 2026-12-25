@@ -1,15 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AiCrossCheckResult,
+  AnnualLedgerSummary,
   AttendanceAlert,
   AttendanceAuditResult,
   EvidenceDocItem,
   RawAttendanceRow,
   SchoolAttendPolicy,
 } from '../types/attendance';
-import { parseNeisAttendanceCsv } from '../services/csv/neisCsvParser';
+import {
+  decodeKoreanFile,
+  parseNeisAttendanceCsv,
+} from '../services/csv/neisCsvParser';
+import {
+  downloadNeisExcelTemplate,
+  parseNeisExcelFile,
+} from '../services/csv/neisExcelParser';
 import { anonymizeAttendanceRows } from '../services/privacy/classRosterAnonymizer';
 import { runAttendanceRuleEngine } from '../services/rules/attendanceRuleEngine';
+import {
+  buildAnnualLedgerSummary,
+  computePriorFieldTripDaysByAnonId,
+} from '../services/rules/annualAccumulator';
 import {
   DEFAULT_SCHOOL_POLICY,
   SAMPLE_CLASS_28_CSV,
@@ -20,14 +32,22 @@ import {
   setStoredGeminiApiKey,
 } from '../services/gemini/geminiClient';
 import {
+  getOcrBatchPreflightSummary,
   runStage1BatchEvidenceOcr,
   runStage2CrossCheckWithCodeExecution,
 } from '../services/gemini/evidenceOcrPipeline';
 import {
   listSavedCheckpointMonths,
+  loadAllMonthlyCheckpoints,
   loadMonthlyCheckpoint,
+  replaceAllMonthlyCheckpoints,
   saveMonthlyCheckpoint,
+  type MonthlyCheckpointRecord,
 } from '../services/storage/attendDb';
+import {
+  decryptCheckpointsBackup,
+  downloadEncryptedBackupFile,
+} from '../services/storage/encryptedBackup';
 import { downloadAttendReportHwpx } from '../services/export/attendReportHwpxBuilder';
 import { downloadReidentifiedAuditCsv } from '../services/export/csvExporter';
 
@@ -53,6 +73,7 @@ export function useAttendanceAudit() {
   const [offlineMode, setOfflineMode] = useState<boolean>(() => !getStoredGeminiApiKey());
   const [showRealNames, setShowRealNames] = useState<boolean>(true);
   const [savedMonths, setSavedMonths] = useState<string[]>([]);
+  const [allCheckpoints, setAllCheckpoints] = useState<MonthlyCheckpointRecord[]>([]);
   const [csvWarnings, setCsvWarnings] = useState<string[]>([]);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'info' | 'error' } | null>(
     null,
@@ -75,22 +96,38 @@ export function useAttendanceAudit() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3600);
+    const timer = window.setTimeout(() => setToast(null), 3800);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  const refreshCheckpointIndex = useCallback(async () => {
+    try {
+      const [months, all] = await Promise.all([
+        listSavedCheckpointMonths(),
+        loadAllMonthlyCheckpoints(),
+      ]);
+      setSavedMonths(months);
+      setAllCheckpoints(all);
+    } catch {
+      // ignore IndexedDB errors in private/restricted mode
+    }
+  }, []);
 
   // IndexedDB 초기 복원
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const months = await listSavedCheckpointMonths();
+        const [months, all, existing] = await Promise.all([
+          listSavedCheckpointMonths(),
+          loadAllMonthlyCheckpoints(),
+          loadMonthlyCheckpoint(DEFAULT_SCHOOL_POLICY.targetYearMonth),
+        ]);
         if (!active) return;
         setSavedMonths(months);
-        const existing = await loadMonthlyCheckpoint(DEFAULT_SCHOOL_POLICY.targetYearMonth);
-        if (!active) return;
+        setAllCheckpoints(all);
         if (existing && existing.rawRows.length > 0) {
-          setPolicy(existing.policy);
+          setPolicy({ ...DEFAULT_SCHOOL_POLICY, ...existing.policy });
           setRawRows(existing.rawRows);
           setEvidenceDocs(existing.evidenceDocs);
           setResolvedAlertIds(existing.resolvedAlertIds ?? []);
@@ -121,21 +158,37 @@ export function useAttendanceAudit() {
           aiCrossCheck,
           updatedAt: new Date().toISOString(),
         });
-        const months = await listSavedCheckpointMonths();
-        setSavedMonths(months);
+        await refreshCheckpointIndex();
       } catch {
         // ignore
       }
-    }, 500);
+    }, 450);
     return () => window.clearTimeout(timer);
-  }, [hydrated, policy, rawRows, evidenceDocs, resolvedAlertIds, aiCrossCheck]);
+  }, [hydrated, policy, rawRows, evidenceDocs, resolvedAlertIds, aiCrossCheck, refreshCheckpointIndex]);
 
   // Zero-PII 로컬 익명화
   const { roster, events } = useMemo(() => anonymizeAttendanceRows(rawRows), [rawRows]);
 
+  // 이전 월 IndexedDB 체크포인트 기반 교외체험학습 기사용 일수 자동 이월
+  const annualPriorFieldTripByAnonId = useMemo(
+    () => computePriorFieldTripDaysByAnonId(allCheckpoints, policy.targetYearMonth, roster),
+    [allCheckpoints, policy.targetYearMonth, roster],
+  );
+
+  // 연간(3월~2월) 누적 원장
+  const annualLedger: AnnualLedgerSummary = useMemo(
+    () => buildAnnualLedgerSummary(allCheckpoints, policy, rawRows, roster),
+    [allCheckpoints, policy, rawRows, roster],
+  );
+
+  // Stage 1 OCR 프리플라이트 요약
+  const ocrPreflight = useMemo(() => getOcrBatchPreflightSummary(evidenceDocs), [evidenceDocs]);
+
   // Layer 1 결정론적 출결 규칙 엔진 + Stage 2 AI 교차검산 결과 병합
   const audit: AttendanceAuditResult = useMemo(() => {
-    const base = runAttendanceRuleEngine(events, evidenceDocs, policy, roster.orderedAnonIds);
+    const base = runAttendanceRuleEngine(events, evidenceDocs, policy, roster.orderedAnonIds, {
+      annualPriorFieldTripByAnonId,
+    });
 
     const resolvedSet = new Set(resolvedAlertIds);
     const mergedAlerts: AttendanceAlert[] = base.alerts.map((alert) => ({
@@ -213,7 +266,15 @@ export function useAttendanceAudit() {
         readinessPercent,
       },
     };
-  }, [events, evidenceDocs, policy, roster.orderedAnonIds, resolvedAlertIds, aiCrossCheck]);
+  }, [
+    events,
+    evidenceDocs,
+    policy,
+    roster.orderedAnonIds,
+    annualPriorFieldTripByAnonId,
+    resolvedAlertIds,
+    aiCrossCheck,
+  ]);
 
   const setApiKey = useCallback((nextKey: string) => {
     setApiKeyState(nextKey);
@@ -245,11 +306,17 @@ export function useAttendanceAudit() {
     }));
   }, []);
 
-  const importCsvText = useCallback(
-    (csvText: string, fileName?: string) => {
-      const outcome = parseNeisAttendanceCsv(csvText);
+  const applyParsedOutcome = useCallback(
+    (
+      outcome: ReturnType<typeof parseNeisAttendanceCsv>,
+      sourceLabel: string,
+    ): boolean => {
       if (outcome.rows.length === 0) {
-        showToast('CSV에서 유효한 출결 행을 찾지 못했습니다. 열 헤더(번호, 성명, 일자, 출결유형)를 확인해 주세요.', 'error');
+        showToast(
+          outcome.warnings[0] ||
+            '유효한 출결 행을 찾지 못했습니다. 엑셀(.xlsx/.xls) 또는 CSV 열 헤더를 확인해 주세요.',
+          'error',
+        );
         return false;
       }
       setRawRows(outcome.rows);
@@ -259,11 +326,72 @@ export function useAttendanceAudit() {
       if (outcome.detectedYearMonth) {
         setPolicy((prev) => ({ ...prev, targetYearMonth: outcome.detectedYearMonth! }));
       }
+      const formatLabel = outcome.detectedFormat === 'matrix' ? '1~31일 월간표' : '행 단위 출결표';
       showToast(
-        `${fileName ? `[${fileName}] ` : ''}총 ${outcome.rows.length}건의 출결 기록을 로컬 익명화하여 불러왔습니다.`,
+        `${sourceLabel} (${formatLabel})에서 총 ${outcome.rows.length}건의 출결 기록을 로컬 익명화하여 불러왔습니다.`,
         'success',
       );
       return true;
+    },
+    [showToast],
+  );
+
+  const importAttendanceFile = useCallback(
+    async (file: File) => {
+      const lower = file.name.toLowerCase();
+      try {
+        if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+          const outcome = await parseNeisExcelFile(file, policy.targetYearMonth);
+          return applyParsedOutcome(outcome, `[${file.name}]`);
+        }
+        const decodedText = await decodeKoreanFile(file);
+        const outcome = parseNeisAttendanceCsv(decodedText, policy.targetYearMonth);
+        return applyParsedOutcome(outcome, `[${file.name}]`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '파일을 파싱하는 중 오류가 발생했습니다.';
+        showToast(msg, 'error');
+        return false;
+      }
+    },
+    [policy.targetYearMonth, applyParsedOutcome, showToast],
+  );
+
+  const importClipboardText = useCallback(
+    (text: string) => {
+      const outcome = parseNeisAttendanceCsv(text, policy.targetYearMonth);
+      return applyParsedOutcome(outcome, '붙여넣기 표');
+    },
+    [policy.targetYearMonth, applyParsedOutcome],
+  );
+
+  const downloadExcelTemplate = useCallback(async () => {
+    try {
+      const fileName = await downloadNeisExcelTemplate(policy.targetYearMonth);
+      showToast(`나이스 호환 엑셀 양식 [${fileName}]을 내려받았습니다.`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '엑셀 양식 생성 실패', 'error');
+    }
+  }, [policy.targetYearMonth, showToast]);
+
+  const saveAttendanceRow = useCallback(
+    (row: RawAttendanceRow, isEdit: boolean) => {
+      setRawRows((prev) =>
+        isEdit ? prev.map((r) => (r.id === row.id ? row : r)) : [row, ...prev],
+      );
+      showToast(
+        isEdit
+          ? `${row.studentNumber}번 ${row.studentName} 학생의 출결 기록을 수정했습니다.`
+          : `${row.studentNumber}번 ${row.studentName} 학생의 출결 기록을 추가했습니다.`,
+        'success',
+      );
+    },
+    [showToast],
+  );
+
+  const deleteAttendanceRow = useCallback(
+    (rowId: string) => {
+      setRawRows((prev) => prev.filter((r) => r.id !== rowId));
+      showToast('출결 기록 1건을 삭제했습니다.', 'info');
     },
     [showToast],
   );
@@ -276,14 +404,14 @@ export function useAttendanceAudit() {
     setResolvedAlertIds([]);
     setAiCrossCheck(null);
     setCsvWarnings([]);
-    showToast('28명 학급 모의 출결 데이터와 샘플 마스킹 증빙 3건을 불러왔습니다.', 'success');
+    showToast('초등 28명 학급 모의 출결 데이터와 샘플 마스킹 증빙 3건을 불러왔습니다.', 'success');
   }, [showToast]);
 
   const switchCheckpointMonth = useCallback(
     async (yearMonth: string) => {
       const saved = await loadMonthlyCheckpoint(yearMonth);
       if (saved) {
-        setPolicy(saved.policy);
+        setPolicy({ ...DEFAULT_SCHOOL_POLICY, ...saved.policy });
         setRawRows(saved.rawRows);
         setEvidenceDocs(saved.evidenceDocs);
         setResolvedAlertIds(saved.resolvedAlertIds ?? []);
@@ -311,10 +439,13 @@ export function useAttendanceAudit() {
     [],
   );
 
-  const addEvidenceDoc = useCallback(
-    (doc: EvidenceDocItem) => {
-      setEvidenceDocs((prev) => [doc, ...prev]);
-      showToast(`🔒 개인정보 마스킹 완료된 증빙 [${doc.fileName}]을 추가했습니다.`, 'success');
+  const addEvidenceDocs = useCallback(
+    (docs: EvidenceDocItem[]) => {
+      setEvidenceDocs((prev) => [...docs, ...prev]);
+      showToast(
+        `🔒 로컬 마스킹 완료된 증빙 ${docs.length}건을 등록했습니다.`,
+        'success',
+      );
     },
     [showToast],
   );
@@ -334,7 +465,10 @@ export function useAttendanceAudit() {
 
   const runAiPipeline = useCallback(async () => {
     if (offlineMode) {
-      showToast('현재 [오프라인 단독 모드]입니다. AI 검산을 실행하려면 API 키 입력 후 AI 모드를 활성화해 주세요.', 'info');
+      showToast(
+        '현재 [오프라인 단독 모드]입니다. AI 검산을 실행하려면 API 키 입력 후 AI 모드를 활성화해 주세요.',
+        'info',
+      );
       return;
     }
     if (!apiKey.trim()) {
@@ -351,7 +485,7 @@ export function useAttendanceAudit() {
     });
 
     try {
-      const updatedDocs = await runStage1BatchEvidenceOcr(
+      const stage1Result = await runStage1BatchEvidenceOcr(
         apiKey,
         evidenceDocs,
         roster,
@@ -359,17 +493,18 @@ export function useAttendanceAudit() {
           setAiProgress({ running: true, stage, message, percent, error: null });
         },
       );
-      setEvidenceDocs(updatedDocs);
+      setEvidenceDocs(stage1Result.docs);
 
       const crossCheck = await runStage2CrossCheckWithCodeExecution(
         apiKey,
         events,
-        updatedDocs,
+        stage1Result.docs,
         policy,
         roster,
         (stage, message, percent) => {
           setAiProgress({ running: true, stage, message, percent, error: null });
         },
+        stage1Result.skippedCount,
       );
       setAiCrossCheck(crossCheck);
       setAiProgress({
@@ -379,7 +514,7 @@ export function useAttendanceAudit() {
         percent: 100,
         error: null,
       });
-      showToast('Gemini 3.5 Flash-Lite 배치 OCR 및 Code Execution 교차 검산이 완료되었습니다.', 'success');
+      showToast('Gemini 3.5 Flash-Lite 증빙 OCR 및 Code Execution 교차 검산이 완료되었습니다.', 'success');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'AI 검산 중 오류가 발생했습니다.';
       setAiProgress({
@@ -413,6 +548,52 @@ export function useAttendanceAudit() {
     }
   }, [policy, audit, roster, showToast]);
 
+  const exportEncryptedBackup = useCallback(
+    async (passphrase: string): Promise<boolean> => {
+      const currentRecord: MonthlyCheckpointRecord = {
+        yearMonth: policy.targetYearMonth,
+        policy,
+        rawRows,
+        evidenceDocs,
+        resolvedAlertIds,
+        aiCrossCheck,
+        updatedAt: new Date().toISOString(),
+      };
+      const mergedMap = new Map<string, MonthlyCheckpointRecord>();
+      for (const cp of allCheckpoints) mergedMap.set(cp.yearMonth, cp);
+      mergedMap.set(currentRecord.yearMonth, currentRecord);
+
+      const fileName = await downloadEncryptedBackupFile(
+        Array.from(mergedMap.values()),
+        passphrase,
+        `${policy.gradeClass}_${policy.targetYearMonth}`,
+      );
+      showToast(`암호화 백업 파일 [${fileName}]을 안전하게 내려받았습니다.`, 'success');
+      return true;
+    },
+    [policy, rawRows, evidenceDocs, resolvedAlertIds, aiCrossCheck, allCheckpoints, showToast],
+  );
+
+  const restoreEncryptedBackup = useCallback(
+    async (fileText: string, passphrase: string): Promise<boolean> => {
+      const records = await decryptCheckpointsBackup(fileText, passphrase);
+      if (records.length === 0) {
+        throw new Error('복원할 월별 출결 데이터가 비어 있습니다.');
+      }
+      await replaceAllMonthlyCheckpoints(records);
+      await refreshCheckpointIndex();
+      const latest = records.slice().sort((a, b) => b.yearMonth.localeCompare(a.yearMonth))[0];
+      setPolicy({ ...DEFAULT_SCHOOL_POLICY, ...latest.policy });
+      setRawRows(latest.rawRows);
+      setEvidenceDocs(latest.evidenceDocs);
+      setResolvedAlertIds(latest.resolvedAlertIds ?? []);
+      setAiCrossCheck(latest.aiCrossCheck ?? null);
+      showToast(`총 ${records.length}개월 체크포인트를 암호화 백업에서 복원했습니다.`, 'success');
+      return true;
+    },
+    [refreshCheckpointIndex, showToast],
+  );
+
   return {
     policy,
     rawRows,
@@ -420,6 +601,8 @@ export function useAttendanceAudit() {
     events,
     evidenceDocs,
     audit,
+    annualLedger,
+    ocrPreflight,
     aiCrossCheck,
     apiKey,
     offlineMode,
@@ -434,17 +617,23 @@ export function useAttendanceAudit() {
     updatePolicy,
     addDiscretionaryHoliday,
     removeDiscretionaryHoliday,
-    importCsvText,
+    importAttendanceFile,
+    importClipboardText,
+    downloadExcelTemplate,
+    saveAttendanceRow,
+    deleteAttendanceRow,
     loadSample28Class,
     switchCheckpointMonth,
     toggleAlertResolved,
     markFieldTripDocSubmitted,
-    addEvidenceDoc,
+    addEvidenceDocs,
     updateEvidenceDoc,
     removeEvidenceDoc,
     runAiPipeline,
     exportHwpx,
     exportCsv,
+    exportEncryptedBackup,
+    restoreEncryptedBackup,
     showToast,
   };
 }

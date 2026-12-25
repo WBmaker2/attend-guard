@@ -4,9 +4,12 @@ import {
   Check,
   CheckCircle2,
   ClipboardCopy,
+  CopyCheck,
   FileWarning,
   MessageSquareText,
+  Pencil,
   Sparkles,
+  Terminal,
 } from 'lucide-react';
 import type {
   AiCrossCheckResult,
@@ -16,7 +19,10 @@ import type {
   SchoolAttendPolicy,
 } from '../../types/attendance';
 import { resolveStudentDisplayName } from '../../services/privacy/classRosterAnonymizer';
-import { formatParentNoticeForAlert } from '../../services/export/parentNoticeFormatter';
+import {
+  formatBulkParentNotices,
+  formatParentNoticeForAlert,
+} from '../../services/export/parentNoticeFormatter';
 
 interface AlertAndMissingTabProps {
   alerts: AttendanceAlert[];
@@ -26,6 +32,7 @@ interface AlertAndMissingTabProps {
   showRealNames: boolean;
   aiCrossCheck: AiCrossCheckResult | null;
   onToggleAlertResolved: (alertId: string) => void;
+  onEditChecklistEvent: (eventId: string) => void;
   onShowToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
@@ -39,11 +46,14 @@ export function AlertAndMissingTab({
   showRealNames,
   aiCrossCheck,
   onToggleAlertResolved,
+  onEditChecklistEvent,
   onShowToast,
 }: AlertAndMissingTabProps) {
   const [filter, setFilter] = useState<FilterMode>('unresolved');
   const [expandedNoticeId, setExpandedNoticeId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showBulkPreview, setShowBulkPreview] = useState(false);
+  const [showPythonTraces, setShowPythonTraces] = useState(false);
   const checklistCaptionId = useId();
 
   const filteredAlerts = alerts.filter((alert) => {
@@ -52,6 +62,8 @@ export function AlertAndMissingTab({
     if (filter === 'warning') return alert.severity === 'warning';
     return true;
   });
+
+  const bulkNotices = formatBulkParentNotices(alerts, roster, policy);
 
   const handleCopyNotice = async (alert: AttendanceAlert) => {
     const noticeText = formatParentNoticeForAlert(alert, roster, policy);
@@ -67,6 +79,24 @@ export function AlertAndMissingTab({
     }
   };
 
+  const handleCopyBulkNotices = async () => {
+    if (bulkNotices.count === 0) {
+      onShowToast('발송할 미조치 학부모 안내 항목이 없습니다.', 'info');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(bulkNotices.text);
+      setShowBulkPreview(true);
+      onShowToast(
+        `미조치 학부모 ${bulkNotices.count}명분의 통합 안내 문자를 클립보드에 일괄 복사했습니다.`,
+        'success',
+      );
+    } catch {
+      setShowBulkPreview(true);
+      onShowToast('통합 안내 문자 미리보기를 열었습니다.', 'info');
+    }
+  };
+
   const getStudentLabel = (anonId: string) =>
     showRealNames ? resolveStudentDisplayName(anonId, roster, true) : anonId;
 
@@ -78,17 +108,54 @@ export function AlertAndMissingTab({
     <div className="space-y-6">
       {aiCrossCheck && (
         <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4">
-          <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
-            <Sparkles className="h-4 w-4 text-indigo-600" aria-hidden="true" />
-            Gemini 3.5 Flash-Lite Code Execution 교차 검산 요약
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
+              <Sparkles className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+              Gemini 3.5 Flash-Lite Code Execution 교차 검산 요약
+            </div>
+            {aiCrossCheck.executionTraces.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowPythonTraces((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+              >
+                <Terminal className="h-3 w-3" aria-hidden="true" />
+                Python 날짜 검산 로그 {showPythonTraces ? '접기' : `보기 (${aiCrossCheck.executionTraces.length})`}
+              </button>
+            )}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-indigo-950">
+          <p className="mt-1.5 text-xs leading-relaxed text-indigo-950">
             {aiCrossCheck.verificationSummary}
           </p>
+
+          {showPythonTraces && aiCrossCheck.executionTraces.length > 0 && (
+            <div className="mt-3 space-y-2 border-t border-indigo-200/80 pt-3">
+              {aiCrossCheck.executionTraces.map((trace, idx) => (
+                <div key={idx} className="rounded-xl bg-slate-900 p-3 text-[11px] text-slate-100">
+                  {trace.code && (
+                    <>
+                      <p className="mb-1 font-semibold text-sky-300"># 실행된 검산 코드 #{idx + 1}</p>
+                      <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-slate-200">
+                        {trace.code}
+                      </pre>
+                    </>
+                  )}
+                  {trace.stdout && (
+                    <>
+                      <p className="mt-2 mb-1 font-semibold text-emerald-300"># 검산 출력(stdout)</p>
+                      <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-emerald-200">
+                        {trace.stdout}
+                      </pre>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* 필터 바 */}
+      {/* 필터 바 + 학부모 안내문 일괄 복사 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="경보 필터">
           {(
@@ -115,11 +182,44 @@ export function AlertAndMissingTab({
           ))}
         </div>
 
-        <p className="text-xs text-slate-500">
-          긴급 조치 필요 <strong className="text-rose-700">{unresolvedCriticalCount}건</strong> ·
-          실명은 브라우저 로컬에서만 표시됩니다.
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-slate-500">
+            긴급 <strong className="text-rose-700">{unresolvedCriticalCount}건</strong>
+          </span>
+          <button
+            type="button"
+            disabled={bulkNotices.count === 0}
+            onClick={handleCopyBulkNotices}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+          >
+            <CopyCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            미제출 학부모 안내문 일괄 복사 ({bulkNotices.count}명)
+          </button>
+        </div>
       </div>
+
+      {/* 일괄 복사 미리보기 */}
+      {showBulkPreview && bulkNotices.count > 0 && (
+        <div className="rounded-2xl border border-indigo-200 bg-white p-4 shadow-xs">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-bold text-indigo-900">
+              학생별 통합 학부모 안내 문자 일괄 초안 ({bulkNotices.count}명 · 로컬 실명 결합)
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowBulkPreview(false)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+            >
+              접기
+            </button>
+          </div>
+          <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded-xl bg-slate-50 p-3 font-sans text-xs leading-relaxed text-slate-800">
+            {showRealNames
+              ? bulkNotices.text
+              : '익명 번호 표시 모드에서는 일괄 미리보기가 가려집니다. 상단의 [로컬 실명 표시]를 켜면 확인하실 수 있습니다.'}
+          </pre>
+        </div>
+      )}
 
       {/* 위험 경보 피드 카드 목록 */}
       {filteredAlerts.length === 0 ? (
@@ -267,7 +367,7 @@ export function AlertAndMissingTab({
         </ul>
       )}
 
-      {/* 증빙서류 구비 확인 대장 (시맨틱 반응형 테이블) */}
+      {/* 증빙서류 구비 확인 대장 (시맨틱 반응형 테이블 + 인라인 수정) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 id={checklistCaptionId} className="text-sm font-bold text-slate-900">
@@ -309,6 +409,9 @@ export function AlertAndMissingTab({
                 <th scope="col" className="border-b border-slate-200 px-3 py-2.5">
                   비고
                 </th>
+                <th scope="col" className="border-b border-slate-200 px-3 py-2.5 text-right">
+                  편집
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
@@ -346,6 +449,18 @@ export function AlertAndMissingTab({
                     </span>
                   </td>
                   <td className="px-3 py-2.5 text-slate-600">{row.remarks}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                    {row.eventId && (
+                      <button
+                        type="button"
+                        onClick={() => onEditChecklistEvent(row.eventId!)}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                      >
+                        <Pencil className="h-3 w-3" aria-hidden="true" />
+                        수정
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

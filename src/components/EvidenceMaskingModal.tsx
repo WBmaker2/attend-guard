@@ -1,5 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Lock, RotateCcw, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
+import {
+  CopyCheck,
+  Images,
+  Lock,
+  Move,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   EVIDENCE_DOC_TYPE_LABELS,
   type EvidenceDocItem,
@@ -20,8 +30,25 @@ interface EvidenceMaskingModalProps {
   defaultYearMonth: string;
   showRealNames: boolean;
   onClose: () => void;
-  onConfirmMaskedDoc: (doc: EvidenceDocItem) => void;
+  onConfirmMaskedDocs: (docs: EvidenceDocItem[]) => void;
 }
+
+interface QueuedPhoto {
+  id: string;
+  fileName: string;
+  sourceDataUrl: string;
+  studentAnonId: string;
+  docType: EvidenceDocType;
+  startDate: string;
+  endDate: string;
+  regions: MaskRegion[];
+}
+
+type InteractionState =
+  | { mode: 'draw'; startX: number; startY: number; currX: number; currY: number }
+  | { mode: 'move'; regionId: string; offsetX: number; offsetY: number }
+  | { mode: 'resize'; regionId: string; startX: number; startY: number; origW: number; origH: number }
+  | null;
 
 export function EvidenceMaskingModal({
   open,
@@ -29,25 +56,21 @@ export function EvidenceMaskingModal({
   defaultYearMonth,
   showRealNames,
   onClose,
-  onConfirmMaskedDoc,
+  onConfirmMaskedDocs,
 }: EvidenceMaskingModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const overlayRef = useRef<HTMLDivElement>(null);
 
-  const [fileName, setFileName] = useState('');
-  const [sourceDataUrl, setSourceDataUrl] = useState('');
-  const [studentAnonId, setStudentAnonId] = useState(roster.orderedAnonIds[0] ?? '학생 01');
-  const [docType, setDocType] = useState<EvidenceDocType>('ABSENCE_NOTE');
-  const [startDate, setStartDate] = useState(`${defaultYearMonth}-07`);
-  const [endDate, setEndDate] = useState(`${defaultYearMonth}-07`);
-  const [regions, setRegions] = useState<MaskRegion[]>(() => getDefaultMaskRegions('ABSENCE_NOTE'));
-  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
-  const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
+  const [queue, setQueue] = useState<QueuedPhoto[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [interaction, setInteraction] = useState<InteractionState>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
-  // 네이티브 <dialog> showModal() 동기화 (Modern Web Guidance 준수)
+  const activePhoto = queue[activeIndex] ?? null;
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -58,7 +81,6 @@ export function EvidenceMaskingModal({
     }
   }, [open]);
 
-  // Safari 등 closedBy 미지원 브라우저용 외부 클릭 경량 폴백
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
@@ -73,9 +95,7 @@ export function EvidenceMaskingModal({
       pressedOutside = isOutside(e);
     };
     const onUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e)) {
-        dialog.close();
-      }
+      if (pressedOutside && isOutside(e)) dialog.close();
     };
     dialog.addEventListener('pointerdown', onDown);
     dialog.addEventListener('pointerup', onUp);
@@ -85,30 +105,60 @@ export function EvidenceMaskingModal({
     };
   }, []);
 
-  useEffect(() => {
-    if (roster.orderedAnonIds.length > 0 && !roster.byAnonId[studentAnonId]) {
-      setStudentAnonId(roster.orderedAnonIds[0]);
-    }
-  }, [roster, studentAnonId]);
+  const defaultAnonId = roster.orderedAnonIds[0] ?? '학생 01';
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const appendFilesToQueue = async (files: FileList | File[]) => {
     setErrorMsg('');
-    try {
-      const url = await readFileAsDataUrl(file);
-      setFileName(file.name);
-      setSourceDataUrl(url);
-      setRegions(getDefaultMaskRegions(docType));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '파일을 읽을 수 없습니다.');
+    const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      setErrorMsg('이미지 파일(JPG, PNG, WebP)을 선택해 주세요.');
+      return;
     }
-    e.target.value = '';
+
+    try {
+      const created: QueuedPhoto[] = [];
+      for (const file of imageFiles) {
+        const dataUrl = await readFileAsDataUrl(file);
+        const inferredType: EvidenceDocType = file.name.includes('진단')
+          ? 'MEDICAL_CERT'
+          : file.name.includes('보고')
+            ? 'FIELD_TRIP_REPORT'
+            : file.name.includes('체험') || file.name.includes('신청')
+              ? 'FIELD_TRIP_APPLY'
+              : 'ABSENCE_NOTE';
+        created.push({
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          fileName: file.name,
+          sourceDataUrl: dataUrl,
+          studentAnonId: defaultAnonId,
+          docType: inferredType,
+          startDate: `${defaultYearMonth}-07`,
+          endDate: `${defaultYearMonth}-07`,
+          regions: getDefaultMaskRegions(inferredType),
+        });
+      }
+      setQueue((prev) => {
+        const next = [...prev, ...created];
+        if (prev.length === 0) setActiveIndex(0);
+        return next;
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '파일을 불러오지 못했습니다.');
+    }
   };
 
-  const handleDocTypeChange = (nextType: EvidenceDocType) => {
-    setDocType(nextType);
-    setRegions(getDefaultMaskRegions(nextType));
+  const updateActivePhoto = (patch: Partial<QueuedPhoto>) => {
+    setQueue((prev) => prev.map((item, idx) => (idx === activeIndex ? { ...item, ...patch } : item)));
+  };
+
+  const applyActiveRegionsToAll = () => {
+    if (!activePhoto) return;
+    setQueue((prev) =>
+      prev.map((item) => ({
+        ...item,
+        regions: activePhoto.regions.map((r, i) => ({ ...r, id: `batch-${Date.now()}-${i}` })),
+      })),
+    );
   };
 
   const getRelativePos = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -120,82 +170,141 @@ export function EvidenceMaskingModal({
     };
   };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activePhoto || (e.target as HTMLElement).closest('button')) return;
+    const pos = getRelativePos(e);
+    setInteraction({ mode: 'draw', startX: pos.x, startY: pos.y, currX: pos.x, currY: pos.y });
+  };
+
+  const handleRegionMoveStart = (
+    e: React.PointerEvent<HTMLDivElement>,
+    region: MaskRegion,
+  ) => {
+    e.stopPropagation();
     if ((e.target as HTMLElement).closest('button')) return;
     const pos = getRelativePos(e);
-    setDragStart(pos);
-    setDragCurrent(pos);
+    setInteraction({
+      mode: 'move',
+      regionId: region.id,
+      offsetX: pos.x - region.x,
+      offsetY: pos.y - region.y,
+    });
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragStart) return;
-    setDragCurrent(getRelativePos(e));
+  const handleRegionResizeStart = (
+    e: React.PointerEvent<HTMLDivElement>,
+    region: MaskRegion,
+  ) => {
+    e.stopPropagation();
+    const pos = getRelativePos(e);
+    setInteraction({
+      mode: 'resize',
+      regionId: region.id,
+      startX: pos.x,
+      startY: pos.y,
+      origW: region.width,
+      origH: region.height,
+    });
   };
 
-  const handlePointerUp = () => {
-    if (!dragStart || !dragCurrent) {
-      setDragStart(null);
-      setDragCurrent(null);
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!interaction || !activePhoto) return;
+    const pos = getRelativePos(e);
+
+    if (interaction.mode === 'draw') {
+      setInteraction({ ...interaction, currX: pos.x, currY: pos.y });
+    } else if (interaction.mode === 'move') {
+      updateActivePhoto({
+        regions: activePhoto.regions.map((r) => {
+          if (r.id !== interaction.regionId) return r;
+          const nextX = Math.max(0, Math.min(1 - r.width, pos.x - interaction.offsetX));
+          const nextY = Math.max(0, Math.min(1 - r.height, pos.y - interaction.offsetY));
+          return { ...r, x: nextX, y: nextY };
+        }),
+      });
+    } else if (interaction.mode === 'resize') {
+      const dx = pos.x - interaction.startX;
+      const dy = pos.y - interaction.startY;
+      updateActivePhoto({
+        regions: activePhoto.regions.map((r) => {
+          if (r.id !== interaction.regionId) return r;
+          const nextW = Math.max(0.05, Math.min(1 - r.x, interaction.origW + dx));
+          const nextH = Math.max(0.04, Math.min(1 - r.y, interaction.origH + dy));
+          return { ...r, width: nextW, height: nextH };
+        }),
+      });
+    }
+  };
+
+  const handleCanvasPointerUp = () => {
+    if (!interaction || !activePhoto) {
+      setInteraction(null);
       return;
     }
-    const x = Math.min(dragStart.x, dragCurrent.x);
-    const y = Math.min(dragStart.y, dragCurrent.y);
-    const width = Math.abs(dragCurrent.x - dragStart.x);
-    const height = Math.abs(dragCurrent.y - dragStart.y);
-
-    if (width >= 0.04 && height >= 0.03) {
-      setRegions((prev) => [
-        ...prev,
-        {
-          id: `custom-${Date.now()}`,
-          x,
-          y,
-          width,
-          height,
-          label: '추가 개인정보 가림막',
-        },
-      ]);
+    if (interaction.mode === 'draw') {
+      const x = Math.min(interaction.startX, interaction.currX);
+      const y = Math.min(interaction.startY, interaction.currY);
+      const width = Math.abs(interaction.currX - interaction.startX);
+      const height = Math.abs(interaction.currY - interaction.startY);
+      if (width >= 0.04 && height >= 0.03) {
+        updateActivePhoto({
+          regions: [
+            ...activePhoto.regions,
+            {
+              id: `custom-${Date.now()}`,
+              x,
+              y,
+              width,
+              height,
+              label: '추가 개인정보 가림막',
+            },
+          ],
+        });
+      }
     }
-    setDragStart(null);
-    setDragCurrent(null);
+    setInteraction(null);
   };
 
-  const handleConfirm = async () => {
-    if (!sourceDataUrl) {
-      setErrorMsg('먼저 결석계·진단서·체험학습 신청서 사진 파일을 선택해 주세요.');
+  const handleConfirmAll = async () => {
+    if (queue.length === 0) {
+      setErrorMsg('먼저 결석계·진단서·체험학습 신청서 사진 파일을 1장 이상 선택해 주세요.');
       return;
     }
-    if (regions.length === 0) {
-      setErrorMsg('개인정보 보호를 위해 최소 1개 이상의 가림막 영역을 적용해야 합니다.');
+    const missingMask = queue.find((item) => item.regions.length === 0);
+    if (missingMask) {
+      setErrorMsg(`[${missingMask.fileName}]에 최소 1개 이상의 가림막을 적용해야 합니다.`);
       return;
     }
 
     setIsProcessing(true);
     setErrorMsg('');
     try {
-      const masked = await applyCanvasMaskToImage(sourceDataUrl, regions);
-      const newDoc: EvidenceDocItem = {
-        docId: `ev-${Date.now()}`,
-        fileName: fileName || `증빙_${studentAnonId}.jpg`,
-        studentAnonId,
-        maskedDataUrl: masked.maskedDataUrl,
-        maskedBase64Jpeg: masked.maskedBase64Jpeg,
-        maskRegions: regions,
-        maskConfirmed: true,
-        docType,
-        startDate,
-        endDate: endDate >= startDate ? endDate : startDate,
-        halfDayFlag: false,
-        hasParentSignature: true,
-        hasDoctorStamp: docType === 'MEDICAL_CERT',
-        ocrConfidence: 'MEDIUM',
-        ocrNotes: `로컬 Canvas 마스킹 완료 (${Math.round(masked.byteSize / 1024)}KB, ${masked.width}×${masked.height})`,
-        reviewedByTeacher: false,
-        source: 'manual',
-      };
-      onConfirmMaskedDoc(newDoc);
-      setSourceDataUrl('');
-      setFileName('');
+      const results: EvidenceDocItem[] = [];
+      for (const item of queue) {
+        const masked = await applyCanvasMaskToImage(item.sourceDataUrl, item.regions);
+        results.push({
+          docId: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fileName: item.fileName || `증빙_${item.studentAnonId}.jpg`,
+          studentAnonId: item.studentAnonId,
+          maskedDataUrl: masked.maskedDataUrl,
+          maskedBase64Jpeg: masked.maskedBase64Jpeg,
+          maskRegions: item.regions,
+          maskConfirmed: true,
+          docType: item.docType,
+          startDate: item.startDate,
+          endDate: item.endDate >= item.startDate ? item.endDate : item.startDate,
+          halfDayFlag: false,
+          hasParentSignature: true,
+          hasDoctorStamp: item.docType === 'MEDICAL_CERT',
+          ocrConfidence: 'MEDIUM',
+          ocrNotes: `로컬 Canvas 마스킹 완료 (${Math.round(masked.byteSize / 1024)}KB, ${masked.width}×${masked.height})`,
+          reviewedByTeacher: false,
+          source: 'manual',
+        });
+      }
+      onConfirmMaskedDocs(results);
+      setQueue([]);
+      setActiveIndex(0);
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '마스킹 이미지 생성에 실패했습니다.');
@@ -205,12 +314,12 @@ export function EvidenceMaskingModal({
   };
 
   const draftRect =
-    dragStart && dragCurrent
+    interaction?.mode === 'draw'
       ? {
-          left: `${Math.min(dragStart.x, dragCurrent.x) * 100}%`,
-          top: `${Math.min(dragStart.y, dragCurrent.y) * 100}%`,
-          width: `${Math.abs(dragCurrent.x - dragStart.x) * 100}%`,
-          height: `${Math.abs(dragCurrent.y - dragStart.y) * 100}%`,
+          left: `${Math.min(interaction.startX, interaction.currX) * 100}%`,
+          top: `${Math.min(interaction.startY, interaction.currY) * 100}%`,
+          width: `${Math.abs(interaction.currX - interaction.startX) * 100}%`,
+          height: `${Math.abs(interaction.currY - interaction.startY) * 100}%`,
         }
       : null;
 
@@ -223,7 +332,7 @@ export function EvidenceMaskingModal({
         if (dialogRef.current) dialogRef.current.returnValue = '';
         onClose();
       }}
-      className="m-auto w-[min(96vw,880px)] max-h-[90dvh] rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl"
+      className="m-auto w-[min(96vw,960px)] max-h-[92dvh] rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl"
     >
       <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
         <div className="flex items-center gap-2.5">
@@ -232,10 +341,10 @@ export function EvidenceMaskingModal({
           </span>
           <div>
             <h1 id={titleId} className="text-base font-bold text-slate-900">
-              증빙 사진 로컬 가림막 스튜디오 (Zero-PII)
+              증빙 사진 다건 로컬 가림막 스튜디오 (Zero-PII)
             </h1>
             <p className="text-xs text-slate-500">
-              실명·주민번호·상세 병명을 브라우저 Canvas로 덮고 1600px JPEG로 압축한 뒤에만 저장·OCR 전송됩니다.
+              결석계·신청서 사진을 여러 장 한 번에 올리고 가림막 이동·크기 조절·일괄 적용 후 1600px JPEG로 안전 압축합니다.
             </p>
           </div>
         </div>
@@ -250,75 +359,119 @@ export function EvidenceMaskingModal({
       </div>
 
       <div className="grid grid-cols-1 gap-5 overflow-y-auto p-5 md:grid-cols-12">
-        {/* 좌측: 이미지 미리보기 & 드래그 가림막 영역 */}
-        <div className="md:col-span-7">
-          {!sourceDataUrl ? (
-            <label className="flex min-h-[340px] cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-6 text-center transition hover:border-indigo-400 hover:bg-indigo-50/40">
+        {/* 좌측: 다건 드래그&드롭 + 가림막 편집 캔버스 + 썸네일 스트립 */}
+        <div className="space-y-3 md:col-span-7">
+          {!activePhoto ? (
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingFiles(true);
+              }}
+              onDragLeave={() => setIsDraggingFiles(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingFiles(false);
+                appendFilesToQueue(e.dataTransfer.files);
+              }}
+              className={`flex min-h-[340px] cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition ${
+                isDraggingFiles
+                  ? 'border-indigo-500 bg-indigo-50'
+                  : 'border-slate-300 bg-slate-50 hover:border-indigo-400 hover:bg-indigo-50/40'
+              }`}
+            >
               <Upload className="h-9 w-9 text-indigo-600" aria-hidden="true" />
               <span className="mt-3 text-sm font-bold text-slate-800">
-                결석계 · 진단서 · 체험학습 신청서 사진 선택
+                증빙 사진 여러 장을 드래그하거나 클릭하여 선택
               </span>
               <span className="mt-1 text-xs text-slate-500">
-                JPG, PNG, WebP 지원 · 선택한 즉시 기본 개인정보 가림막이 자동 배치됩니다.
+                JPG, PNG, WebP 다건 선택 지원 · 업로드 즉시 상단 인적사항 가림막이 자동 배치됩니다.
               </span>
               <input
                 type="file"
                 accept="image/*"
-                onChange={handleFileSelect}
+                multiple
+                onChange={(e) => {
+                  if (e.target.files) appendFilesToQueue(e.target.files);
+                  e.target.value = '';
+                }}
                 className="hidden"
               />
             </label>
           ) : (
-            <div>
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-700">
-                  사진 위를 드래그하여 추가 가림막을 그릴 수 있습니다.
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                  <Move className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                  가림막 드래그 이동 · 모서리 크기 조절 · 빈 공간 드래그로 추가
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setRegions(getDefaultMaskRegions(docType))}
-                  className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
-                >
-                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                  기본 가림막 초기화
-                </button>
+                <div className="flex items-center gap-2">
+                  {queue.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={applyActiveRegionsToAll}
+                      className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <CopyCheck className="h-3 w-3" aria-hidden="true" />
+                      가림막 전체 일괄 적용
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateActivePhoto({ regions: getDefaultMaskRegions(activePhoto.docType) })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-600 hover:underline"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    초기화
+                  </button>
+                </div>
               </div>
+
               <div
                 ref={overlayRef}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp}
                 className="relative overflow-hidden rounded-xl border border-slate-300 bg-slate-900 select-none touch-none"
               >
                 <img
-                  src={sourceDataUrl}
+                  src={activePhoto.sourceDataUrl}
                   alt="업로드된 증빙 서류 미리보기"
                   draggable={false}
-                  className="block max-h-[380px] w-full object-contain"
+                  className="block max-h-[340px] w-full object-contain"
                 />
-                {regions.map((region) => (
+                {activePhoto.regions.map((region) => (
                   <div
                     key={region.id}
+                    onPointerDown={(e) => handleRegionMoveStart(e, region)}
                     style={{
                       left: `${region.x * 100}%`,
                       top: `${region.y * 100}%`,
                       width: `${region.width * 100}%`,
                       height: `${region.height * 100}%`,
                     }}
-                    className="absolute flex items-center justify-center border-2 border-sky-400 bg-slate-950/95 px-2 text-center text-[11px] font-semibold text-sky-100"
+                    className="absolute flex cursor-move items-center justify-center border-2 border-sky-400 bg-slate-950/95 px-2 text-center text-[11px] font-semibold text-sky-100"
                   >
                     <span className="truncate">🔒 {region.label}</span>
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setRegions((prev) => prev.filter((r) => r.id !== region.id));
+                        updateActivePhoto({
+                          regions: activePhoto.regions.filter((r) => r.id !== region.id),
+                        });
                       }}
                       aria-label={`${region.label} 삭제`}
                       className="absolute top-1 right-1 rounded bg-slate-800 p-0.5 text-slate-300 hover:bg-rose-600 hover:text-white"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
+                    <div
+                      onPointerDown={(e) => handleRegionResizeStart(e, region)}
+                      title="드래그하여 크기 조절"
+                      className="absolute right-0 bottom-0 h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-sky-400"
+                    />
                   </div>
                 ))}
                 {draftRect && (
@@ -328,65 +481,139 @@ export function EvidenceMaskingModal({
                   />
                 )}
               </div>
-            </div>
+
+              {/* 다건 업로드 썸네일 스트립 */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {queue.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className={`relative flex-none overflow-hidden rounded-lg border-2 ${
+                      idx === activeIndex ? 'border-indigo-600' : 'border-slate-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setActiveIndex(idx)}
+                      className="block h-14 w-16 bg-slate-100"
+                    >
+                      <img
+                        src={item.sourceDataUrl}
+                        alt={item.fileName}
+                        className="h-full w-full object-cover"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQueue((prev) => prev.filter((_, i) => i !== idx));
+                        setActiveIndex((curr) => Math.max(0, curr >= idx ? curr - 1 : curr));
+                      }}
+                      aria-label={`${item.fileName} 대기열 제거`}
+                      className="absolute top-0.5 right-0.5 rounded bg-slate-900/80 p-0.5 text-white hover:bg-rose-600"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
+                <label className="flex h-14 w-16 flex-none cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 text-[10px] font-semibold text-slate-600 hover:border-indigo-400 hover:text-indigo-700">
+                  <Images className="h-4 w-4" aria-hidden="true" />
+                  + 추가
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={(e) => {
+                      if (e.target.files) appendFilesToQueue(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </>
           )}
         </div>
 
-        {/* 우측: 익명 학생 연결 & 증빙 메타 설정 */}
+        {/* 우측: 선택된 사진 메타 설정 & 일괄 확정 */}
         <div className="flex flex-col justify-between gap-4 md:col-span-5">
           <div className="space-y-3">
-            <label className="block">
-              <span className="text-xs font-semibold text-slate-700">대상 학생 (전송 시 익명번호만 사용)</span>
-              <select
-                value={studentAnonId}
-                onChange={(e) => setStudentAnonId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
-              >
-                {roster.orderedAnonIds.map((anonId) => (
-                  <option key={anonId} value={anonId}>
-                    {showRealNames
-                      ? `${anonId} (${resolveStudentDisplayName(anonId, roster, true)})`
-                      : anonId}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {activePhoto ? (
+              <>
+                <div className="rounded-xl bg-slate-50 px-3 py-2 text-xs">
+                  <span className="font-bold text-slate-800">
+                    선택 파일 ({activeIndex + 1}/{queue.length}):
+                  </span>{' '}
+                  <span className="text-slate-600">{activePhoto.fileName}</span>
+                </div>
 
-            <label className="block">
-              <span className="text-xs font-semibold text-slate-700">서류 유형 (가림막 프리셋 자동 적용)</span>
-              <select
-                value={docType}
-                onChange={(e) => handleDocTypeChange(e.target.value as EvidenceDocType)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
-              >
-                {(Object.keys(EVIDENCE_DOC_TYPE_LABELS) as EvidenceDocType[]).map((key) => (
-                  <option key={key} value={key}>
-                    {EVIDENCE_DOC_TYPE_LABELS[key]}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <label className="block">
+                  <span className="text-xs font-semibold text-slate-700">
+                    대상 학생 (전송 시 익명번호만 사용)
+                  </span>
+                  <select
+                    value={activePhoto.studentAnonId}
+                    onChange={(e) => updateActivePhoto({ studentAnonId: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  >
+                    {roster.orderedAnonIds.map((anonId) => (
+                      <option key={anonId} value={anonId}>
+                        {showRealNames
+                          ? `${anonId} (${resolveStudentDisplayName(anonId, roster, true)})`
+                          : anonId}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block">
-                <span className="text-xs font-semibold text-slate-700">시작일 (선택)</span>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"
-                />
-              </label>
-              <label className="block">
-                <span className="text-xs font-semibold text-slate-700">종료일 (선택)</span>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"
-                />
-              </label>
-            </div>
+                <label className="block">
+                  <span className="text-xs font-semibold text-slate-700">
+                    서류 유형 (가림막 프리셋 자동 적용)
+                  </span>
+                  <select
+                    value={activePhoto.docType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as EvidenceDocType;
+                      updateActivePhoto({
+                        docType: nextType,
+                        regions: getDefaultMaskRegions(nextType),
+                      });
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  >
+                    {(Object.keys(EVIDENCE_DOC_TYPE_LABELS) as EvidenceDocType[]).map((key) => (
+                      <option key={key} value={key}>
+                        {EVIDENCE_DOC_TYPE_LABELS[key]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block">
+                    <span className="text-xs font-semibold text-slate-700">시작일 (선택)</span>
+                    <input
+                      type="date"
+                      value={activePhoto.startDate}
+                      onChange={(e) => updateActivePhoto({ startDate: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-xs font-semibold text-slate-700">종료일 (선택)</span>
+                    <input
+                      type="date"
+                      value={activePhoto.endDate}
+                      onChange={(e) => updateActivePhoto({ endDate: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                </div>
+              </>
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+                좌측 영역에 결석계·진단서·체험학습 신청서 사진 여러 장을 한꺼번에 끌어다 놓으면, 각 사진의 개인정보 가림막을 조정한 뒤 일괄 등록할 수 있습니다.
+              </div>
+            )}
 
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
               <p className="flex items-center gap-1.5 font-bold">
@@ -394,7 +621,7 @@ export function EvidenceMaskingModal({
                 Zero-PII 로컬 마스킹 보장
               </p>
               <p className="mt-1 leading-relaxed text-emerald-800">
-                가림막을 확정하면 원본 픽셀이 영구적으로 덮어씌워진 1600px JPEG만 생성되며, 원본 사진은 IndexedDB나 외부 API로 절대 전송되지 않습니다.
+                가림막을 확정하면 원본 픽셀이 영구 덮어씌워진 1600px JPEG만 생성되며, 원본 사진은 IndexedDB나 외부 API로 절대 저장·전송되지 않습니다.
               </p>
             </div>
 
@@ -415,12 +642,14 @@ export function EvidenceMaskingModal({
             </button>
             <button
               type="button"
-              disabled={isProcessing || !sourceDataUrl}
-              onClick={handleConfirm}
+              disabled={isProcessing || queue.length === 0}
+              onClick={handleConfirmAll}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-              {isProcessing ? '마스킹 압축 중...' : '마스킹 확정 및 등록'}
+              {isProcessing
+                ? '일괄 마스킹 압축 중...'
+                : `${queue.length > 0 ? `${queue.length}건 ` : ''}마스킹 확정 및 등록`}
             </button>
           </div>
         </div>

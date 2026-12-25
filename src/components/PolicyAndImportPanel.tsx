@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import {
   CalendarDays,
+  CalendarPlus,
+  ClipboardPaste,
   Cpu,
   Download,
   FileSpreadsheet,
@@ -13,8 +15,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import type { SchoolAttendPolicy, SchoolLevel } from '../types/attendance';
+import type { SchoolAttendPolicy } from '../types/attendance';
 import type { AiRunProgress } from '../hooks/useAttendanceAudit';
+import type { OcrBatchPreflightSummary } from '../services/gemini/evidenceOcrPipeline';
 import { getHolidaysForMonth } from '../constants/koreanHolidays';
 
 interface PolicyAndImportPanelProps {
@@ -24,11 +27,15 @@ interface PolicyAndImportPanelProps {
   savedMonths: string[];
   csvWarnings: string[];
   aiProgress: AiRunProgress;
+  ocrPreflight: OcrBatchPreflightSummary;
   maskedEvidenceCount: number;
   onUpdatePolicy: (patch: Partial<SchoolAttendPolicy>) => void;
   onAddHoliday: (date: string) => void;
   onRemoveHoliday: (date: string) => void;
-  onImportCsvText: (csvText: string, fileName?: string) => boolean;
+  onImportFile: (file: File) => Promise<boolean>;
+  onImportClipboardText: (text: string) => boolean;
+  onDownloadExcelTemplate: () => void;
+  onOpenAddEventModal: () => void;
   onLoadSample: () => void;
   onSwitchMonth: (yearMonth: string) => void;
   onSetApiKey: (key: string) => void;
@@ -37,11 +44,6 @@ interface PolicyAndImportPanelProps {
   onOpenMaskingModal: () => void;
 }
 
-const TEMPLATE_CSV = `\uFEFF번호,성명,일자,종료일,출결유형,일수,기사용체험일수,신청서,보고서,진단서,결석계,비고
-1,홍길동,2026-05-04,2026-05-08,교외체험학습,1,10,O,X,X,X,가족 동반 체험학습
-2,김영희,2026-05-07,2026-05-11,질병결석,1,0,X,X,X,O,연속 3수업일 병결 예시
-`;
-
 export function PolicyAndImportPanel({
   policy,
   apiKey,
@@ -49,11 +51,15 @@ export function PolicyAndImportPanel({
   savedMonths,
   csvWarnings,
   aiProgress,
+  ocrPreflight,
   maskedEvidenceCount,
   onUpdatePolicy,
   onAddHoliday,
   onRemoveHoliday,
-  onImportCsvText,
+  onImportFile,
+  onImportClipboardText,
+  onDownloadExcelTemplate,
+  onOpenAddEventModal,
   onLoadSample,
   onSwitchMonth,
   onSetApiKey,
@@ -65,32 +71,26 @@ export function PolicyAndImportPanel({
   const [newHolidayDate, setNewHolidayDate] = useState('');
   const [keyInput, setKeyInput] = useState(apiKey);
   const [showKeyField, setShowKeyField] = useState(false);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [isDragOver, setIsDragOver] = useState(false);
 
   const monthHolidays = getHolidaysForMonth(policy.targetYearMonth, policy.discretionaryHolidays);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    onImportCsvText(text, file.name);
+    await onImportFile(file);
     e.target.value = '';
   };
 
-  const handleDownloadTemplate = () => {
-    const blob = new Blob([TEMPLATE_CSV], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'attend-guard_나이스출결_서식.csv';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-  };
-
-  const handleSchoolLevelChange = (level: SchoolLevel) => {
-    const recommendedLimit = level === 'elementary' ? 20 : 15;
-    onUpdatePolicy({ schoolLevel: level, annualFieldTripLimit: recommendedLimit });
+  const handleDropFile = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      await onImportFile(file);
+    }
   };
 
   const handleSaveApiKey = (e: React.FormEvent) => {
@@ -101,11 +101,21 @@ export function PolicyAndImportPanel({
 
   return (
     <section
-      aria-label="출결 데이터 입력 및 학교 규정 설정"
+      aria-label="출결 데이터 입력 및 초등학교 출결 규정 설정"
       className="no-print grid grid-cols-1 gap-4 lg:grid-cols-12"
     >
-      {/* 좌측: 나이스 출결 CSV 업로드 + 학교 규칙 설정 */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-8">
+      {/* 좌측: 나이스 엑셀(.xlsx/.xls) · CSV 업로드 + 초등학교 출결 규칙 설정 */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragOver(true);
+        }}
+        onDragLeave={() => setIsDragOver(false)}
+        onDrop={handleDropFile}
+        className={`rounded-2xl border p-5 shadow-xs transition lg:col-span-8 ${
+          isDragOver ? 'border-indigo-500 bg-indigo-50/40' : 'border-slate-200 bg-white'
+        }`}
+      >
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-700">
@@ -113,21 +123,22 @@ export function PolicyAndImportPanel({
             </span>
             <div>
               <h2 className="text-sm font-bold text-slate-900">
-                1. 나이스(NEIS) 출결 CSV &amp; 학교 출결 규정
+                1. 나이스(NEIS) 엑셀 · CSV 불러오기 &amp; 초등 출결 규정
               </h2>
               <p className="text-xs text-slate-500">
-                성명·학번은 브라우저 로컬 메모리(LocalClassRoster)에만 분리 보관됩니다.
+                .xlsx / .xls 엑셀, EUC-KR CSV, 1~31일 월간표 드래그&amp;드롭 지원 · 실명은 브라우저 로컬에만 보관
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-1.5">
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,text/csv"
+              accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               onChange={handleFileChange}
               className="hidden"
-              aria-label="나이스 출결 CSV 파일 선택"
+              aria-label="나이스 출결 엑셀 또는 CSV 파일 선택"
             />
             <button
               type="button"
@@ -135,28 +146,81 @@ export function PolicyAndImportPanel({
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700"
             >
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-              출결 CSV 불러오기
+              엑셀(.xlsx) · CSV 올리기
+            </button>
+            <button
+              type="button"
+              onClick={onOpenAddEventModal}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 transition hover:bg-indigo-100"
+            >
+              <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              출결 직접 추가
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPasteBox((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+              표 붙여넣기
+            </button>
+            <button
+              type="button"
+              onClick={onDownloadExcelTemplate}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              엑셀 양식
             </button>
             <button
               type="button"
               onClick={onLoadSample}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              28명 학급 샘플
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadTemplate}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              CSV 양식
+              28명 샘플
             </button>
           </div>
         </div>
 
-        {/* 학교 기본정보 & 규정 입력 그리드 */}
+        {/* 나이스 표 복사-붙여넣기(TSV) 보조 영역 */}
+        {showPasteBox && (
+          <div className="mb-3.5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3">
+            <label className="block text-xs font-semibold text-indigo-900">
+              나이스 월간 출결표 또는 엑셀 영역을 복사(Ctrl+C)하여 붙여넣기(Ctrl+V)
+            </label>
+            <textarea
+              rows={3}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder="번호	성명	1	2	3 ... 또는 번호,성명,일자,출결유형..."
+              className="mt-1.5 w-full rounded-lg border border-indigo-200 bg-white p-2 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+            />
+            <div className="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPasteBox(false)}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600"
+              >
+                닫기
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onImportClipboardText(pasteText)) {
+                    setPasteText('');
+                    setShowPasteBox(false);
+                  }
+                }}
+                className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                붙여넣기 적용
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 초등학교 기본정보 & 규정 입력 그리드 */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           <label className="flex flex-col gap-1">
             <span className="text-[11px] font-semibold text-slate-600">학교명</span>
@@ -195,18 +259,6 @@ export function PolicyAndImportPanel({
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] font-semibold text-slate-600">학교급</span>
-            <select
-              value={policy.schoolLevel}
-              onChange={(e) => handleSchoolLevelChange(e.target.value as SchoolLevel)}
-              className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
-            >
-              <option value="elementary">초등학교</option>
-              <option value="middle">중학교</option>
-              <option value="high">고등학교</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
             <span className="text-[11px] font-semibold text-slate-600">체험학습 연 한도</span>
             <div className="flex items-center gap-1">
               <input
@@ -217,7 +269,7 @@ export function PolicyAndImportPanel({
                 value={policy.annualFieldTripLimit}
                 onChange={(e) =>
                   onUpdatePolicy({
-                    annualFieldTripLimit: Math.max(1, Number(e.target.value) || 15),
+                    annualFieldTripLimit: Math.max(1, Number(e.target.value) || 20),
                   })
                 }
                 className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs font-bold text-indigo-700 focus:border-indigo-500 focus:bg-white focus:outline-none"
@@ -225,17 +277,35 @@ export function PolicyAndImportPanel({
               <span className="text-xs text-slate-500">일</span>
             </div>
           </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold text-slate-600">보고서 기한</span>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={policy.fieldTripReportDeadlineDays}
+                onChange={(e) =>
+                  onUpdatePolicy({
+                    fieldTripReportDeadlineDays: Math.max(1, Number(e.target.value) || 7),
+                  })
+                }
+                className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+              <span className="text-xs text-slate-500">일</span>
+            </div>
+          </label>
         </div>
 
-        {/* 당월 법정공휴일 + 학교 재량휴업일 설정 */}
+        {/* 당월 법정공휴일 + 학교 재량휴업일 + HWPX 결재란 토글 */}
         <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
               <CalendarDays className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-              {policy.targetYearMonth} 공휴일·재량휴업일 자동 제외:
+              {policy.targetYearMonth} 공휴일·재량휴업일 제외:
             </span>
             {monthHolidays.length === 0 ? (
-              <span className="text-[11px] text-slate-400">해당 월 평일 공휴일 없음</span>
+              <span className="text-[11px] text-slate-400">평일 공휴일 없음</span>
             ) : (
               monthHolidays.map((h) => (
                 <span
@@ -262,27 +332,38 @@ export function PolicyAndImportPanel({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <input
-              type="date"
-              value={newHolidayDate}
-              onChange={(e) => setNewHolidayDate(e.target.value)}
-              aria-label="학교 재량휴업일 날짜 추가"
-              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                if (newHolidayDate) {
-                  onAddHoliday(newHolidayDate);
-                  setNewHolidayDate('');
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-              재량휴업일
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-slate-600">
+              <input
+                type="checkbox"
+                checked={policy.includeApprovalBlockInHwpx}
+                onChange={(e) => onUpdatePolicy({ includeApprovalBlockInHwpx: e.target.checked })}
+                className="rounded border-slate-300 text-indigo-600"
+              />
+              .hwpx 결재란 포함
+            </label>
+            <div className="flex items-center gap-1">
+              <input
+                type="date"
+                value={newHolidayDate}
+                onChange={(e) => setNewHolidayDate(e.target.value)}
+                aria-label="학교 재량휴업일 날짜 추가"
+                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (newHolidayDate) {
+                    onAddHoliday(newHolidayDate);
+                    setNewHolidayDate('');
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <Plus className="h-3 w-3" aria-hidden="true" />
+                재량휴업일
+              </button>
+            </div>
           </div>
         </div>
 
@@ -395,6 +476,18 @@ export function PolicyAndImportPanel({
             )}
           </div>
 
+          {/* 프리플라이트 Zero-PII & 증분 OCR 요약 */}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 rounded-lg border border-emerald-100 bg-emerald-50/60 px-2.5 py-1.5 text-[11px] text-emerald-900">
+            <span>
+              신규 OCR 대상 <strong>{ocrPreflight.pendingDocsCount}장</strong>
+              {ocrPreflight.skippedReviewedCount > 0 &&
+                ` (검수완료 ${ocrPreflight.skippedReviewedCount}장 생략)`}
+            </span>
+            <span className="font-semibold">
+              {ocrPreflight.totalPayloadKB} KB · 실명 0건
+            </span>
+          </div>
+
           {aiProgress.running && (
             <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-2.5">
               <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-900">
@@ -423,7 +516,7 @@ export function PolicyAndImportPanel({
             onClick={onOpenMaskingModal}
             className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
           >
-            🔒 증빙 마스킹 업로드 ({maskedEvidenceCount})
+            🔒 다건 마스킹 ({maskedEvidenceCount})
           </button>
           <button
             type="button"

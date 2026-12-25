@@ -2,39 +2,49 @@ import { useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarCheck2,
+  CalendarRange,
   ClipboardCheck,
+  Cpu,
   Eye,
   EyeOff,
   FileSpreadsheet,
   FileText,
+  HardDriveDownload,
   Paperclip,
   ScanLine,
   ShieldAlert,
   ShieldCheck,
   WifiOff,
-  Cpu,
 } from 'lucide-react';
+import type { RawAttendanceRow } from './types/attendance';
 import { useAttendanceAudit } from './hooks/useAttendanceAudit';
 import { PolicyAndImportPanel } from './components/PolicyAndImportPanel';
 import { EvidenceMaskingModal } from './components/EvidenceMaskingModal';
+import { AttendanceEventEditorModal } from './components/AttendanceEventEditorModal';
+import { BackupRestoreModal } from './components/BackupRestoreModal';
 import { AlertAndMissingTab } from './components/tabs/AlertAndMissingTab';
 import { FieldTripQuotaTab } from './components/tabs/FieldTripQuotaTab';
 import { EvidenceReviewTab } from './components/tabs/EvidenceReviewTab';
+import { AnnualSummaryTab } from './components/tabs/AnnualSummaryTab';
 
-type TabKey = 'alerts' | 'fieldTrip' | 'evidence';
+type TabKey = 'alerts' | 'fieldTrip' | 'evidence' | 'annual';
 
-const TABS: Array<{ key: TabKey; label: string; shortLabel: string }> = [
-  { key: 'alerts', label: '월말 위험 경보 & 증빙 누락', shortLabel: '위험 경보' },
-  { key: 'fieldTrip', label: '교외체험학습 잔여일수 보드', shortLabel: '체험학습 잔여' },
-  { key: 'evidence', label: '증빙 사진 OCR 검수 그리드', shortLabel: '증빙 OCR 검수' },
+const TABS: Array<{ key: TabKey; label: string }> = [
+  { key: 'alerts', label: '월말 위험 경보 & 증빙 누락' },
+  { key: 'fieldTrip', label: '교외체험학습 잔여일수 보드' },
+  { key: 'evidence', label: '증빙 사진 OCR 검수 그리드' },
+  { key: 'annual', label: '연간 출결·체험학습 원장' },
 ];
 
 export function App() {
   const {
     policy,
+    rawRows,
     roster,
     evidenceDocs,
     audit,
+    annualLedger,
+    ocrPreflight,
     aiCrossCheck,
     apiKey,
     offlineMode,
@@ -49,22 +59,32 @@ export function App() {
     updatePolicy,
     addDiscretionaryHoliday,
     removeDiscretionaryHoliday,
-    importCsvText,
+    importAttendanceFile,
+    importClipboardText,
+    downloadExcelTemplate,
+    saveAttendanceRow,
+    deleteAttendanceRow,
     loadSample28Class,
     switchCheckpointMonth,
     toggleAlertResolved,
     markFieldTripDocSubmitted,
-    addEvidenceDoc,
+    addEvidenceDocs,
     updateEvidenceDoc,
     removeEvidenceDoc,
     runAiPipeline,
     exportHwpx,
     exportCsv,
+    exportEncryptedBackup,
+    restoreEncryptedBackup,
     showToast,
   } = useAttendanceAudit();
 
   const [activeTab, setActiveTab] = useState<TabKey>('alerts');
   const [maskModalOpen, setMaskModalOpen] = useState(false);
+  const [editorModalOpen, setEditorModalOpen] = useState(false);
+  const [editingRow, setEditingRow] = useState<RawAttendanceRow | null>(null);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabIdPrefix = useId();
 
@@ -82,13 +102,20 @@ export function App() {
     tabRefs.current[nextIdx]?.focus();
   };
 
+  const handleOpenEditEvent = (eventId: string) => {
+    const found = rawRows.find((r) => r.id === eventId) ?? null;
+    if (found) {
+      setEditingRow(found);
+      setEditorModalOpen(true);
+    }
+  };
+
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900">
       {/* 상단 고정 헤더 & 마감 KPI 바 */}
       <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
         <div className="mx-auto max-w-7xl px-4 py-3 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* 브랜드 & 학급 컨텍스트 */}
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
                 <CalendarCheck2 className="h-5 w-5" aria-hidden="true" />
@@ -99,7 +126,7 @@ export function App() {
                     AttendGuard
                   </h1>
                   <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-                    Zero-PII
+                    Zero-PII · PWA
                   </span>
                 </div>
                 <p className="text-xs text-slate-500">
@@ -108,7 +135,6 @@ export function App() {
               </div>
             </div>
 
-            {/* 우측 액션 버튼: 오프라인 모드 / 실명 토글 / .hwpx / CSV */}
             <div className="no-print flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -149,6 +175,15 @@ export function App() {
                     익명 번호 표시
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setBackupModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                <HardDriveDownload className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                암호화 백업
               </button>
 
               <button
@@ -245,11 +280,18 @@ export function App() {
           savedMonths={savedMonths}
           csvWarnings={csvWarnings}
           aiProgress={aiProgress}
+          ocrPreflight={ocrPreflight}
           maskedEvidenceCount={evidenceDocs.length}
           onUpdatePolicy={updatePolicy}
           onAddHoliday={addDiscretionaryHoliday}
           onRemoveHoliday={removeDiscretionaryHoliday}
-          onImportCsvText={importCsvText}
+          onImportFile={importAttendanceFile}
+          onImportClipboardText={importClipboardText}
+          onDownloadExcelTemplate={downloadExcelTemplate}
+          onOpenAddEventModal={() => {
+            setEditingRow(null);
+            setEditorModalOpen(true);
+          }}
           onLoadSample={loadSample28Class}
           onSwitchMonth={switchCheckpointMonth}
           onSetApiKey={setApiKey}
@@ -258,7 +300,7 @@ export function App() {
           onOpenMaskingModal={() => setMaskModalOpen(true)}
         />
 
-        {/* 3-Tab 대시보드 */}
+        {/* 4-Tab 대시보드 */}
         <section aria-label="월말 출결 마감 점검 워크스페이스" className="space-y-4">
           <div className="border-b border-slate-200">
             <div
@@ -274,7 +316,9 @@ export function App() {
                     ? audit.alerts.filter((a) => !a.resolved).length
                     : tab.key === 'fieldTrip'
                       ? audit.fieldTripSummaries.length
-                      : evidenceDocs.length;
+                      : tab.key === 'evidence'
+                        ? evidenceDocs.length
+                        : annualLedger.includedMonths.length;
 
                 return (
                   <button
@@ -289,14 +333,17 @@ export function App() {
                     tabIndex={selected ? 0 : -1}
                     onClick={() => setActiveTab(tab.key)}
                     className={`ag-tab flex flex-none items-center gap-2 px-4 py-3 text-xs font-bold transition sm:text-sm ${
-                      selected
-                        ? 'text-indigo-700'
-                        : 'text-slate-500 hover:text-slate-800'
+                      selected ? 'text-indigo-700' : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
                     {tab.key === 'alerts' && <ShieldAlert className="h-4 w-4" aria-hidden="true" />}
-                    {tab.key === 'fieldTrip' && <CalendarCheck2 className="h-4 w-4" aria-hidden="true" />}
+                    {tab.key === 'fieldTrip' && (
+                      <CalendarCheck2 className="h-4 w-4" aria-hidden="true" />
+                    )}
                     {tab.key === 'evidence' && <ScanLine className="h-4 w-4" aria-hidden="true" />}
+                    {tab.key === 'annual' && (
+                      <CalendarRange className="h-4 w-4" aria-hidden="true" />
+                    )}
                     <span>{tab.label}</span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
@@ -305,7 +352,7 @@ export function App() {
                           : 'bg-slate-200/80 text-slate-600'
                       }`}
                     >
-                      {badgeCount}
+                      {tab.key === 'annual' ? `${badgeCount}개월` : badgeCount}
                     </span>
                   </button>
                 );
@@ -327,6 +374,7 @@ export function App() {
                 showRealNames={showRealNames}
                 aiCrossCheck={aiCrossCheck}
                 onToggleAlertResolved={toggleAlertResolved}
+                onEditChecklistEvent={handleOpenEditEvent}
                 onShowToast={showToast}
               />
             )}
@@ -366,6 +414,20 @@ export function App() {
               />
             )}
           </div>
+
+          <div
+            role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-annual`}
+            hidden={activeTab !== 'annual'}
+          >
+            {activeTab === 'annual' && (
+              <AnnualSummaryTab
+                ledger={annualLedger}
+                policy={policy}
+                showRealNames={showRealNames}
+              />
+            )}
+          </div>
         </section>
       </main>
 
@@ -373,21 +435,45 @@ export function App() {
       <footer className="no-print border-t border-slate-200 bg-white py-4 text-center text-[11px] text-slate-500">
         <span className="inline-flex items-center gap-1 font-medium text-slate-600">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-          AttendGuard Zero-PII 아키텍처 — 학생 실명·학번은 브라우저 로컬에만 보관되며 외부 AI에는 익명번호와 마스킹된 이미지(1600px JPEG)만 전송됩니다.
+          AttendGuard Zero-PII · 오프라인 PWA 지원 — 학생 실명·학번은 브라우저 로컬에만 보관되며 외부 AI에는 익명번호와 마스킹 이미지(1600px JPEG)만 전송됩니다.
         </span>
       </footer>
 
-      {/* 증빙 사진 로컬 가림막 네이티브 모달 */}
+      {/* 다건 증빙 로컬 가림막 네이티브 모달 */}
       <EvidenceMaskingModal
         open={maskModalOpen}
         roster={roster}
         defaultYearMonth={policy.targetYearMonth}
         showRealNames={showRealNames}
         onClose={() => setMaskModalOpen(false)}
-        onConfirmMaskedDoc={(doc) => {
-          addEvidenceDoc(doc);
+        onConfirmMaskedDocs={(docs) => {
+          addEvidenceDocs(docs);
           setActiveTab('evidence');
         }}
+      />
+
+      {/* 출결 기록 직접 추가·수정 모달 */}
+      <AttendanceEventEditorModal
+        open={editorModalOpen}
+        editingRow={editingRow}
+        roster={roster}
+        defaultYearMonth={policy.targetYearMonth}
+        showRealNames={showRealNames}
+        onClose={() => {
+          setEditorModalOpen(false);
+          setEditingRow(null);
+        }}
+        onSave={saveAttendanceRow}
+        onDelete={deleteAttendanceRow}
+      />
+
+      {/* AES-256-GCM 암호화 백업·복원 모달 */}
+      <BackupRestoreModal
+        open={backupModalOpen}
+        savedMonthsCount={savedMonths.length}
+        onClose={() => setBackupModalOpen(false)}
+        onExportEncrypted={exportEncryptedBackup}
+        onRestoreEncrypted={restoreEncryptedBackup}
       />
 
       {/* 알림 토스트 */}

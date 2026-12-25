@@ -44,7 +44,6 @@ function getDb(): Promise<IDBPDatabase<AttendGuardDB>> {
 export async function saveMonthlyCheckpoint(record: MonthlyCheckpointRecord): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
   const db = await getDb();
-  // 원본 미마스킹 이미지(originalDataUrl)는 IndexedDB에 저장하지 않아 로컬 영속화 보안도 강화합니다.
   const sanitizedDocs = record.evidenceDocs.map((doc) => ({
     ...doc,
     originalDataUrl: undefined,
@@ -62,6 +61,29 @@ export async function loadMonthlyCheckpoint(
   if (typeof indexedDB === 'undefined') return undefined;
   const db = await getDb();
   return db.get('checkpoints', yearMonth);
+}
+
+export async function loadAllMonthlyCheckpoints(): Promise<MonthlyCheckpointRecord[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  const db = await getDb();
+  const all = await db.getAll('checkpoints');
+  return all.sort((a, b) => a.yearMonth.localeCompare(b.yearMonth));
+}
+
+export async function replaceAllMonthlyCheckpoints(
+  records: MonthlyCheckpointRecord[],
+): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const db = await getDb();
+  const tx = db.transaction('checkpoints', 'readwrite');
+  await tx.store.clear();
+  for (const record of records) {
+    await tx.store.put({
+      ...record,
+      evidenceDocs: record.evidenceDocs.map((doc) => ({ ...doc, originalDataUrl: undefined })),
+    });
+  }
+  await tx.done;
 }
 
 export async function listSavedCheckpointMonths(): Promise<string[]> {

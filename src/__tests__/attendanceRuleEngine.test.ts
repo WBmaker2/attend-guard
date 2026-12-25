@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { runAttendanceRuleEngine } from '../services/rules/attendanceRuleEngine';
+import {
+  buildAnnualLedgerSummary,
+  computePriorFieldTripDaysByAnonId,
+} from '../services/rules/annualAccumulator';
+import { formatBulkParentNotices } from '../services/export/parentNoticeFormatter';
 import { countSchoolDaysInclusive } from '../constants/koreanHolidays';
 import { parseNeisAttendanceCsv } from '../services/csv/neisCsvParser';
 import { anonymizeAttendanceRows } from '../services/privacy/classRosterAnonymizer';
 import { DEFAULT_SCHOOL_POLICY, SAMPLE_CLASS_28_CSV } from '../services/sampleData';
 import type { AnonymizedAttendanceEvent, EvidenceDocItem, SchoolAttendPolicy } from '../types/attendance';
+import type { MonthlyCheckpointRecord } from '../services/storage/attendDb';
 
 const basePolicy: SchoolAttendPolicy = {
   ...DEFAULT_SCHOOL_POLICY,
@@ -43,7 +49,8 @@ describe('attendanceRuleEngine', () => {
     expect(summary.remainingDays).toBe(2);
     expect(summary.status).toBe('warning'); // 잔여 3일 이하 주의
     expect(result.alerts.some((a) => a.type === 'FIELD_TRIP_NEAR_LIMIT')).toBe(true);
-    expect(result.alerts.some((a) => a.type === 'FIELD_TRIP_MISSING_REPORT')).toBe(true);
+    // 5/8 종료 후 5/31 기준 7일 기한 초과이므로 FIELD_TRIP_REPORT_OVERDUE로 승격됨
+    expect(result.alerts.some((a) => a.type === 'FIELD_TRIP_REPORT_OVERDUE')).toBe(true);
   });
 
   it('반일(0.5일) 교외체험학습 누적 합산 및 연간 한도 초과(치명) 경보를 정확히 판정한다', () => {
@@ -167,5 +174,60 @@ describe('attendanceRuleEngine', () => {
     expect(audit.alerts.some((a) => a.type === 'UNEXCUSED_TARDY_PATTERN')).toBe(true);
     expect(audit.kpi.fieldTripCautionCount).toBeGreaterThanOrEqual(2);
     expect(audit.kpi.missingEvidenceCount).toBeGreaterThanOrEqual(3);
+
+    const bulk = formatBulkParentNotices(audit.alerts, roster, basePolicy);
+    expect(bulk.count).toBeGreaterThanOrEqual(4);
+    expect(bulk.text).toContain('김민준');
+  });
+
+  it('이전 월 체크포인트의 교외체험학습 일수를 자동 이월하고 학년도 연간 누적 원장을 집계한다', () => {
+    const marchCheckpoint: MonthlyCheckpointRecord = {
+      yearMonth: '2026-03',
+      policy: { ...basePolicy, targetYearMonth: '2026-03', discretionaryHolidays: [] },
+      rawRows: [
+        {
+          id: 'm1',
+          studentNumber: '1',
+          studentName: '김민준',
+          date: '2026-03-16',
+          endDate: '2026-03-20',
+          category: 'FIELD_TRIP',
+          rawTypeLabel: '교외체험학습',
+          unitDays: 1,
+        },
+      ],
+      evidenceDocs: [],
+      resolvedAlertIds: [],
+      aiCrossCheck: null,
+      updatedAt: '2026-03-31T00:00:00.000Z',
+    };
+
+    const mayRows = [
+      {
+        id: 'may1',
+        studentNumber: '1',
+        studentName: '김민준',
+        date: '2026-05-04',
+        endDate: '2026-05-08', // 어린이날 제외 4일
+        category: 'FIELD_TRIP' as const,
+        rawTypeLabel: '교외체험학습',
+        unitDays: 1,
+      },
+    ];
+    const { roster, events } = anonymizeAttendanceRows(mayRows);
+    const priorMap = computePriorFieldTripDaysByAnonId([marchCheckpoint], '2026-05', roster);
+    expect(priorMap['학생 01']).toBe(5);
+
+    const audit = runAttendanceRuleEngine(events, [], basePolicy, roster.orderedAnonIds, {
+      annualPriorFieldTripByAnonId: priorMap,
+    });
+    expect(audit.fieldTripSummaries[0].priorDays).toBe(5);
+    expect(audit.fieldTripSummaries[0].priorDaysSource).toBe('annual_db');
+    expect(audit.fieldTripSummaries[0].totalUsedDays).toBe(9);
+
+    const ledger = buildAnnualLedgerSummary([marchCheckpoint], basePolicy, mayRows, roster);
+    expect(ledger.schoolYear).toBe(2026);
+    expect(ledger.includedMonths).toEqual(['2026-03', '2026-05']);
+    expect(ledger.students[0].totalFieldTripDays).toBe(9);
   });
 });

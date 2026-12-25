@@ -58,5 +58,7 @@ describe('attendReportHwpxBuilder (OWPML KS X 6101)', () => {
     expect(sectionXml).not.toContain('한빛<초>&학교');
     expect(sectionXml).toContain('1번 김민준');
     expect(sectionXml).toContain('증빙서류 구비 확인 대장');
+    expect(sectionXml).toContain('결재 구분');
+    expect(sectionXml).toContain('나이스(NEIS) 출결 정정 검토 및 미인정결석 특이사항 메모');
   });
 });

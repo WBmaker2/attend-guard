@@ -99,9 +99,16 @@ export function FieldTripQuotaTab({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      {getStudentLabel(item.anonId)}
-                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {getStudentLabel(item.anonId)}
+                      </h3>
+                      {item.priorDaysSource === 'annual_db' && (
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                          연간 DB 자동 이월
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-0.5 text-[11px] text-slate-500">
                       기사용 {item.priorDays}일 + 당월 {item.currentMonthDays}일 = 누적{' '}
                       <strong className="text-slate-800">{item.totalUsedDays}일</strong> /{' '}
@@ -133,7 +140,7 @@ export function FieldTripQuotaTab({
                   </div>
                 </div>
 
-                {/* 당월 체험학습 신청서·결과보고서 2종 세트 체크 */}
+                {/* 당월 체험학습 신청서·결과보고서 2종 세트 & 7일 기한 체크 */}
                 {item.tripEvents.length > 0 && (
                   <div className="mt-3.5 space-y-2 border-t border-slate-100 pt-3">
                     {item.tripEvents.map((ev) => (
@@ -141,15 +148,20 @@ export function FieldTripQuotaTab({
                         key={ev.eventId}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs"
                       >
-                        <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-slate-800">
                             {ev.startDate === ev.endDate
                               ? ev.startDate
                               : `${ev.startDate} ~ ${ev.endDate}`}
                           </span>
-                          <span className="ml-1.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700">
                             실차감 {ev.schoolDaysCount}일{ev.unitDays === 0.5 ? ' (반일)' : ''}
                           </span>
+                          {ev.reportOverdueDays > 0 && (
+                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              보고서 기한 초과
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5">

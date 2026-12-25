@@ -6,10 +6,13 @@ export interface SchoolAttendPolicy {
   teacherName: string;
   targetYearMonth: string; // YYYY-MM
   schoolLevel: SchoolLevel;
-  annualFieldTripLimit: number; // 초 15~20일 등 학교 규정
+  annualFieldTripLimit: number; // 초등 15~20일 등 학교 규정
   consecutiveSickCertDays: number; // 기본 3일
   unexcusedConsecutiveAlertDays: number; // 기본 2일
   unexcusedTardyAlertCount: number; // 기본 3회
+  fieldTripReportDeadlineDays: number; // 교외체험학습 결과보고서 제출 기한 (기본 7일)
+  longAbsenceAlertDays: number; // 누적 미인정결석 장기 관리 기준 (기본 7일)
+  includeApprovalBlockInHwpx: boolean; // .hwpx 결재란(담임·부장·교감·교장) 포함
   discretionaryHolidays: string[]; // YYYY-MM-DD (학교 재량휴업일·개교기념일)
 }
 
@@ -114,11 +117,13 @@ export type AlertType =
   | 'FIELD_TRIP_NEAR_LIMIT'
   | 'FIELD_TRIP_MISSING_APPLY'
   | 'FIELD_TRIP_MISSING_REPORT'
+  | 'FIELD_TRIP_REPORT_OVERDUE'
   | 'SICK_CONSECUTIVE_CERT_REQUIRED'
   | 'SICK_ABSENCE_NOTE_REQUIRED'
   | 'RECOGNIZED_EVIDENCE_REQUIRED'
   | 'UNEXCUSED_CONSECUTIVE_ALERT'
   | 'UNEXCUSED_TARDY_PATTERN'
+  | 'LONG_UNEXCUSED_ABSENCE_RISK'
   | 'DATE_MISMATCH_WITH_EVIDENCE'
   | 'SIGNATURE_OR_STAMP_MISSING';
 
@@ -144,11 +149,13 @@ export interface FieldTripEventSummary {
   unitDays: number;
   hasApplyDoc: boolean;
   hasReportDoc: boolean;
+  reportOverdueDays: number; // 0이면 기한 내 또는 제출 완료
 }
 
 export interface StudentFieldTripSummary {
   anonId: string;
   priorDays: number;
+  priorDaysSource: 'annual_db' | 'csv_manual';
   currentMonthDays: number;
   totalUsedDays: number;
   remainingDays: number;
@@ -159,6 +166,7 @@ export interface StudentFieldTripSummary {
 
 export interface EvidenceChecklistRow {
   id: string;
+  eventId?: string;
   anonId: string;
   dateRange: string;
   categoryLabel: string;
@@ -198,6 +206,11 @@ export interface AttendanceAuditResult {
   kpi: AuditKpi;
 }
 
+export interface CodeExecutionTrace {
+  code: string;
+  stdout: string;
+}
+
 export interface AiCrossCheckFinding {
   anonId: string;
   findingType: 'DATE_MISMATCH' | 'MISSING_EVIDENCE' | 'QUOTA_RISK' | 'SIGNATURE_MISSING';
@@ -213,7 +226,37 @@ export interface AiCrossCheckResult {
   verificationSummary: string;
   findings: AiCrossCheckFinding[];
   noticeTemplatesByAnonId: Record<string, string>;
+  executionTraces: CodeExecutionTrace[];
+  skippedReviewedDocsCount?: number;
   checkedAt: string;
+}
+
+export interface AnnualStudentLedgerRow {
+  studentKey: string;
+  studentNumber: string;
+  studentName: string;
+  anonId: string;
+  fieldTripByMonth: Record<string, number>;
+  totalFieldTripDays: number;
+  remainingFieldTripDays: number;
+  totalSickAbsenceDays: number;
+  totalUnexcusedAbsenceDays: number;
+  totalRecognizedAbsenceDays: number;
+  totalUnexcusedTardyLeave: number;
+  status: 'ok' | 'warning' | 'exceeded';
+}
+
+export interface AnnualLedgerSummary {
+  schoolYear: number; // 예: 2026 (2026-03 ~ 2027-02)
+  includedMonths: string[];
+  monthlyTrend: Array<{
+    yearMonth: string;
+    fieldTripDays: number;
+    sickAbsenceDays: number;
+    unexcusedAbsenceDays: number;
+    recognizedAbsenceDays: number;
+  }>;
+  students: AnnualStudentLedgerRow[];
 }
 
 export const ATTENDANCE_CATEGORY_LABELS: Record<AttendanceCategory, string> = {

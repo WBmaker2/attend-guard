@@ -23,11 +23,11 @@ function makeTableXml(
   headers: string[],
   rows: string[][],
   colWidths: number[],
+  rowHeight = 1900,
 ): string {
   const totalWidth = colWidths.reduce((acc, w) => acc + w, 0);
   const rowCnt = rows.length + 1;
   const colCnt = headers.length;
-  const rowHeight = 1900;
 
   const renderRow = (cells: string[], rowIdx: number, isHeader: boolean) => {
     const borderFill = isHeader ? 3 : 2;
@@ -74,10 +74,12 @@ function makeTableXml(
 /**
  * OWPML (KS X 6101) Contents/section0.xml 생성
  * - A4 공문 여백 (위 20mm / 아래 10mm / 좌·우 20mm)
+ * - 결재란(담임·부장·교감·교장) 옵션 지원
  * - ① 월간 출결 요약 표
  * - ② 증빙서류 구비 확인 대장
  * - ③ 교외체험학습 연간 누적·잔여일수 현황 표
- * - ④ 담임교사 확인란
+ * - ④ 나이스(NEIS) 출결 정정 검토 및 미인정결석 특이사항 메모 표
+ * - ⑤ 담임교사 확인란
  */
 export function buildAttendSectionXml(
   policy: SchoolAttendPolicy,
@@ -89,7 +91,16 @@ export function buildAttendSectionXml(
   const titleText = `${year || '2026'}학년도 ${Number(month || '5')}월 월말 출결 마감 자체 점검표`;
   const metaText = `학교명: ${policy.schoolName}  |  학급: ${policy.gradeClass}  |  담임: ${policy.teacherName || '담임교사'}  |  마감 준비도: ${audit.readinessPercent}%`;
 
-  // 본문 폭 = 59528 - 5669(좌20mm) - 5669(우20mm) = 48190 HWPUNIT
+  const approvalXml = policy.includeApprovalBlockInHwpx
+    ? makeTableXml(
+        '1000',
+        ['결재 구분', '담임교사', '학년(교무)부장', '교감', '교장'],
+        [['서명 / 인', `${policy.teacherName || ''} (인)`, '', '', '']],
+        [8190, 10000, 10000, 10000, 10000],
+        2200,
+      )
+    : '';
+
   const summaryRows: string[][] = [
     [
       `${audit.monthlyTotals.totalStudents}명`,
@@ -137,6 +148,19 @@ export function buildAttendSectionXml(
         })
       : [['-', '해당 없음', '0일', '0일', '0일', `${policy.annualFieldTripLimit}일`, '정상']];
 
+  const specialAlerts = audit.alerts.filter((a) => !a.resolved);
+  const specialMemoRows: string[][] =
+    specialAlerts.length > 0
+      ? specialAlerts.map((a, idx) => [
+          String(idx + 1),
+          resolveStudentDisplayName(a.anonId, roster, true),
+          a.dateRange,
+          a.severity === 'critical' ? '긴급' : '주의',
+          a.title,
+          a.requiredDocLabel,
+        ])
+      : [['-', '해당 없음', '-', '-', '미조치 정정·경보 항목 없음', '마감 가능']];
+
   const today = new Date();
   const formattedToday = `${today.getFullYear()}년 ${today.getMonth() + 1}월 ${today.getDate()}일`;
 
@@ -156,6 +180,7 @@ export function buildAttendSectionXml(
     </hp:run>
   </hp:p>
   ${makeParagraph(metaText, 1, 4)}
+  ${approvalXml}
   ${makeParagraph('1. 월간 출결 유형별 요약', 0, 2)}
   ${makeTableXml(
     '1001',
@@ -177,7 +202,14 @@ export function buildAttendSectionXml(
     fieldTripRows,
     [2800, 6800, 5600, 6200, 6600, 11400, 8790],
   )}
-  ${makeParagraph('4. 담임교사 월말 출결 마감 확인', 0, 2)}
+  ${makeParagraph('4. 나이스(NEIS) 출결 정정 검토 및 미인정결석 특이사항 메모', 0, 2)}
+  ${makeTableXml(
+    '1004',
+    ['연번', '학생', '기간', '등급', '점검 항목', '필요 조치'],
+    specialMemoRows,
+    [2800, 6200, 7600, 3800, 14800, 12990],
+  )}
+  ${makeParagraph('5. 담임교사 월말 출결 마감 확인', 0, 2)}
   ${makeParagraph('위 학급의 월간 나이스(NEIS) 출결 기록과 교외체험학습 잔여일수 및 결석 증빙서류 구비 현황을 자체 점검하였음을 확인합니다.', 0, 0)}
   ${makeParagraph(`점검일자: ${formattedToday}    |    ${policy.gradeClass} 담임교사: ${policy.teacherName || '________________'} (서명/인)`, 3, 0)}
 </hs:sec>`;
