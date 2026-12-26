@@ -25,6 +25,7 @@ import { getHolidaysForMonth } from '../constants/koreanHolidays';
 interface PolicyAndImportPanelProps {
   policy: SchoolAttendPolicy;
   apiKey: string;
+  isMemoryOnlyApiKey: boolean;
   offlineMode: boolean;
   baseRosterCount: number;
   customSymbolsCount: number;
@@ -42,9 +43,9 @@ interface PolicyAndImportPanelProps {
   onOpenAddEventModal: () => void;
   onOpenRosterModal: () => void;
   onOpenSymbolWizard: () => void;
+  onOpenApiKeyModal: () => void;
   onLoadSample: () => void;
   onSwitchMonth: (yearMonth: string) => void;
-  onSetApiKey: (key: string) => void;
   onSetOfflineMode: (offline: boolean) => void;
   onRunAiPipeline: () => void;
   onOpenMaskingModal: () => void;
@@ -53,6 +54,7 @@ interface PolicyAndImportPanelProps {
 export function PolicyAndImportPanel({
   policy,
   apiKey,
+  isMemoryOnlyApiKey,
   offlineMode,
   baseRosterCount,
   customSymbolsCount,
@@ -70,17 +72,15 @@ export function PolicyAndImportPanel({
   onOpenAddEventModal,
   onOpenRosterModal,
   onOpenSymbolWizard,
+  onOpenApiKeyModal,
   onLoadSample,
   onSwitchMonth,
-  onSetApiKey,
   onSetOfflineMode,
   onRunAiPipeline,
   onOpenMaskingModal,
 }: PolicyAndImportPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [newHolidayDate, setNewHolidayDate] = useState('');
-  const [keyInput, setKeyInput] = useState(apiKey);
-  const [showKeyField, setShowKeyField] = useState(false);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
@@ -107,12 +107,6 @@ export function PolicyAndImportPanel({
         onOpenSymbolWizard();
       }
     }
-  };
-
-  const handleSaveApiKey = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSetApiKey(keyInput);
-    setShowKeyField(false);
   };
 
   return (
@@ -474,40 +468,24 @@ export function PolicyAndImportPanel({
           </div>
 
           <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs text-slate-600">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-slate-700">Google AI Studio API 키 (BYOK)</span>
               <button
                 type="button"
-                onClick={() => setShowKeyField((prev) => !prev)}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:underline"
+                onClick={onOpenApiKeyModal}
+                className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
               >
                 <KeyRound className="h-3 w-3" aria-hidden="true" />
-                {apiKey ? '키 변경' : '키 입력'}
+                {apiKey ? '키 관리 · 테스트' : 'API 키 설정'}
               </button>
             </div>
-            {!showKeyField ? (
-              <p className="mt-1 text-[11px] text-slate-500">
-                {apiKey
-                  ? `저장됨 (${apiKey.slice(0, 6)}••••${apiKey.slice(-4)}) · 로컬 브라우저에만 보관`
-                  : 'API 키 없이도 오프라인 출결·잔여일수 점검이 즉시 동작합니다.'}
-              </p>
-            ) : (
-              <form onSubmit={handleSaveApiKey} className="mt-2 flex gap-1.5">
-                <input
-                  type="password"
-                  value={keyInput}
-                  onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder="AIza..."
-                  className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-indigo-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800"
-                >
-                  저장
-                </button>
-              </form>
-            )}
+            <p className="mt-1 text-[11px] text-slate-500">
+              {apiKey
+                ? isMemoryOnlyApiKey
+                  ? `임시 적용됨 (${apiKey.slice(0, 6)}••••${apiKey.slice(-4)}) · 공용 PC 미저장 모드`
+                  : `저장됨 (${apiKey.slice(0, 6)}••••${apiKey.slice(-4)}) · 로컬 브라우저 보관`
+                : 'API 키 없이도 오프라인 출결·잔여일수 점검이 즉시 동작합니다.'}
+            </p>
           </div>
 
           {/* 프리플라이트 Zero-PII & 증분 OCR 요약 */}

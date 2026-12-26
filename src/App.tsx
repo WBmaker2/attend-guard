@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   FileText,
   HardDriveDownload,
+  KeyRound,
   Paperclip,
   ScanLine,
   ShieldAlert,
@@ -27,6 +28,7 @@ import { AttendanceEventEditorModal } from './components/AttendanceEventEditorMo
 import { BackupRestoreModal } from './components/BackupRestoreModal';
 import { ClassRosterManagerModal } from './components/ClassRosterManagerModal';
 import { NeisImportWizardModal } from './components/NeisImportWizardModal';
+import { ApiKeyModal } from './components/ApiKeyModal';
 import { AlertAndMissingTab } from './components/tabs/AlertAndMissingTab';
 import { FieldTripQuotaTab } from './components/tabs/FieldTripQuotaTab';
 import { EvidenceReviewTab } from './components/tabs/EvidenceReviewTab';
@@ -58,6 +60,7 @@ export function App() {
     ocrPreflight,
     aiCrossCheck,
     apiKey,
+    isMemoryOnlyApiKey,
     offlineMode,
     showRealNames,
     noticeTone,
@@ -67,6 +70,7 @@ export function App() {
     toast,
     aiProgress,
     setApiKey,
+    clearApiKey,
     setOfflineMode,
     setShowRealNames,
     setNoticeTone,
@@ -104,6 +108,7 @@ export function App() {
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [rosterModalOpen, setRosterModalOpen] = useState(false);
   const [symbolWizardOpen, setSymbolWizardOpen] = useState(false);
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabIdPrefix = useId();
@@ -169,6 +174,25 @@ export function App() {
             </div>
 
             <div className="no-print flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setApiKeyModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  apiKey
+                    ? isMemoryOnlyApiKey
+                      ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                {apiKey
+                  ? isMemoryOnlyApiKey
+                    ? 'API 임시 키'
+                    : 'API 키 연결됨'
+                  : 'API 키 설정'}
+              </button>
+
               <button
                 type="button"
                 onClick={() => setOfflineMode(!offlineMode)}
@@ -319,6 +343,7 @@ export function App() {
         <PolicyAndImportPanel
           policy={policy}
           apiKey={apiKey}
+          isMemoryOnlyApiKey={isMemoryOnlyApiKey}
           offlineMode={offlineMode}
           baseRosterCount={baseRoster.length}
           customSymbolsCount={customSymbolMappings.length}
@@ -339,9 +364,9 @@ export function App() {
           }}
           onOpenRosterModal={() => setRosterModalOpen(true)}
           onOpenSymbolWizard={() => setSymbolWizardOpen(true)}
+          onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
           onLoadSample={loadSample28Class}
           onSwitchMonth={switchCheckpointMonth}
-          onSetApiKey={setApiKey}
           onSetOfflineMode={setOfflineMode}
           onRunAiPipeline={runAiPipeline}
           onOpenMaskingModal={() => setMaskModalOpen(true)}
@@ -566,6 +591,16 @@ export function App() {
         onClose={() => setBackupModalOpen(false)}
         onExportEncrypted={exportEncryptedBackup}
         onRestoreEncrypted={restoreEncryptedBackup}
+      />
+
+      {/* Gemini API 키 설정 · 연결 테스트 · 공용 PC 미저장 오버레이 모달 */}
+      <ApiKeyModal
+        open={apiKeyModalOpen}
+        apiKey={apiKey}
+        isMemoryOnly={isMemoryOnlyApiKey}
+        onClose={() => setApiKeyModalOpen(false)}
+        onSaveApiKey={setApiKey}
+        onClearApiKey={clearApiKey}
       />
 
       {/* 알림 토스트 */}

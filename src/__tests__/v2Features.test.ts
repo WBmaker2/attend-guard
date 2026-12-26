@@ -19,6 +19,10 @@ import {
   buildZeroPiiGradeSummary,
 } from '../services/export/gradeSummaryExporter';
 import {
+  GOOGLE_AI_STUDIO_API_KEY_URL,
+  testGeminiApiKey,
+} from '../services/gemini/geminiClient';
+import {
   DEFAULT_SCHOOL_POLICY,
   SAMPLE_CLASS_28_CSV,
   createSampleEvidenceDocs,
@@ -135,5 +139,12 @@ describe('AttendGuard v2.0 features (Phase A~D)', () => {
     const gradeHwpx = await buildGradeRollupHwpx([gradeSummary]);
     const view = new DataView(gradeHwpx.buffer, gradeHwpx.byteOffset, gradeHwpx.byteLength);
     expect(view.getUint16(8, true)).toBe(0); // mimetype STORE 무압축
+  });
+
+  it('빈 API 키 연결 테스트 시 안전하게 실패 메시지를 반환하고 발급 URL을 제공한다', async () => {
+    expect(GOOGLE_AI_STUDIO_API_KEY_URL).toBe('https://aistudio.google.com/apikey');
+    const res = await testGeminiApiKey('   ');
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('입력해 주세요');
   });
 });

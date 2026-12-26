@@ -38,6 +38,7 @@ import {
   createSampleEvidenceDocs,
 } from '../services/sampleData';
 import {
+  clearStoredGeminiApiKey,
   getStoredGeminiApiKey,
   setStoredGeminiApiKey,
 } from '../services/gemini/geminiClient';
@@ -92,6 +93,7 @@ export function useAttendanceAudit() {
   const [noticeTone, setNoticeTone] = useState<NoticeTone>('warm');
   const [aiCrossCheck, setAiCrossCheck] = useState<AiCrossCheckResult | null>(null);
   const [apiKey, setApiKeyState] = useState<string>(() => getStoredGeminiApiKey());
+  const [isMemoryOnlyApiKey, setIsMemoryOnlyApiKey] = useState<boolean>(false);
   const [offlineMode, setOfflineMode] = useState<boolean>(() => !getStoredGeminiApiKey());
   const [showRealNames, setShowRealNames] = useState<boolean>(true);
   const [savedMonths, setSavedMonths] = useState<string[]>([]);
@@ -305,11 +307,42 @@ export function useAttendanceAudit() {
     aiCrossCheck,
   ]);
 
-  const setApiKey = useCallback((nextKey: string) => {
-    setApiKeyState(nextKey);
-    setStoredGeminiApiKey(nextKey);
-    if (nextKey.trim()) setOfflineMode(false);
-  }, []);
+  const setApiKey = useCallback(
+    (nextKey: string, doNotPersistOnPublicPc = false) => {
+      const trimmed = nextKey.trim();
+      setApiKeyState(trimmed);
+      setIsMemoryOnlyApiKey(doNotPersistOnPublicPc);
+
+      if (!trimmed) {
+        clearStoredGeminiApiKey();
+        setOfflineMode(true);
+        showToast('API 키를 제거하고 오프라인 모드로 전환했습니다.', 'info');
+        return;
+      }
+
+      if (doNotPersistOnPublicPc) {
+        clearStoredGeminiApiKey();
+        setOfflineMode(false);
+        showToast(
+          '공용 PC 임시 모드로 API 키를 적용했습니다. 브라우저에 저장되지 않으며 창을 닫으면 삭제됩니다.',
+          'success',
+        );
+      } else {
+        setStoredGeminiApiKey(trimmed);
+        setOfflineMode(false);
+        showToast('Gemini API 키를 로컬 브라우저에 저장하고 AI 모드를 활성화했습니다.', 'success');
+      }
+    },
+    [showToast],
+  );
+
+  const clearApiKey = useCallback(() => {
+    setApiKeyState('');
+    setIsMemoryOnlyApiKey(false);
+    clearStoredGeminiApiKey();
+    setOfflineMode(true);
+    showToast('저장된 Gemini API 키를 삭제했습니다.', 'info');
+  }, [showToast]);
 
   const saveBaseRoster = useCallback(
     (nextRoster: BaseRosterStudent[]) => {
@@ -707,6 +740,7 @@ export function useAttendanceAudit() {
     ocrPreflight,
     aiCrossCheck,
     apiKey,
+    isMemoryOnlyApiKey,
     offlineMode,
     showRealNames,
     noticeTone,
@@ -716,6 +750,7 @@ export function useAttendanceAudit() {
     toast,
     aiProgress,
     setApiKey,
+    clearApiKey,
     setOfflineMode,
     setShowRealNames,
     setNoticeTone,

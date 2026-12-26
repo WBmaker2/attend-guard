@@ -61,6 +61,30 @@ function startPreviewServer() {
     await page.waitForSelector('text=제출 기한(7일) 초과');
     await page.getByRole('button', { name: '정중한 공문체' }).click();
 
+    // 1b. 상단 API 키 설정 버튼 -> 오버레이 팝업(발급 링크, 연결 테스트, 공용 PC 미저장) 검증
+    await page.getByRole('banner').getByRole('button', { name: 'API 키 설정' }).click();
+    await page.waitForSelector('dialog[open]');
+    const issueHref = await page.locator('dialog[open] a[href*="aistudio.google.com/apikey"]').getAttribute('href');
+    if (issueHref !== 'https://aistudio.google.com/apikey') {
+      throw new Error(`Expected AI Studio key URL, got ${issueHref}`);
+    }
+    await page.locator('dialog[open] #ag-gemini-api-key-input').fill('AIzaTestPublicPcOnlyKey1234');
+    await page.locator('dialog[open] input[type="checkbox"]').check();
+    if (process.env.SCREENSHOT_DIR) {
+      await page.screenshot({
+        path: path.join(process.env.SCREENSHOT_DIR, 'api-key-modal.png'),
+        fullPage: false,
+      });
+    }
+    await page.locator('dialog[open]').getByRole('button', { name: /임시 적용/ }).click();
+    await page.waitForSelector('text=API 임시 키');
+    const storedInLocalStorage = await page.evaluate(() =>
+      localStorage.getItem('attend_guard_gemini_api_key'),
+    );
+    if (storedInLocalStorage !== null) {
+      throw new Error('Public PC mode should NOT persist API key to localStorage');
+    }
+
     // 2. 실명 표시 ↔ 익명 번호 표시 토글 검증 (DOM 내 실명 0건)
     await page.getByRole('button', { name: '로컬 실명 표시' }).click();
     const anonBody = await page.textContent('body');
